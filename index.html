@@ -216,8 +216,8 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
 </style>
 <script type="importmap">
 {"imports":{
-  "three":"vendor/three/build/three.module.js",
-  "three/addons/":"vendor/three/examples/jsm/"
+  "three":"./vendor/three/build/three.module.js",
+  "three/addons/":"./vendor/three/examples/jsm/"
 }}
 </script>
 </head>
@@ -1873,20 +1873,29 @@ $('#genOpen').onclick = openGen;
 $('#genCancel').onclick = closeGen;
 genMask.addEventListener('pointerdown', e => { if (e.target === genMask) closeGen(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !genMask.hidden) closeGen(); });
+// 两步确认（不用原生 confirm：某些 WebView/自动化环境会静默吞掉原生弹窗，导致按钮“没反应”）
+function armConfirm(btn, armedLabel, fn){
+  if (btn.dataset.armed) { delete btn.dataset.armed; clearTimeout(btn._armT); fn(); return; }
+  const orig = btn.textContent;
+  btn.dataset.armed = '1'; btn.textContent = armedLabel;
+  btn._armT = setTimeout(() => { delete btn.dataset.armed; btn.textContent = orig; }, 4000);
+}
 $('#genGo').onclick = () => {
   const area = parseFloat($('#genArea').value);
   if (!(area >= 30 && area <= 400)) return toast(tr('请填写 30–400 之间的总面积', 'Enter a total area between 30 and 400'));
   const li = +$('#genLayout').value, L = parseFloat($('#genL').value), Wd = parseFloat($('#genW').value);
-  if (!confirm(tr('生成新户型将替换当前户型与全部布置，确定继续？', 'A new plan will replace the current plan and layout. Continue?'))) return;
-  const plan = planGen({area, ...GEN_LAYOUTS[li], layoutIndex: li,
-    length: L >= 4 && L <= 40 ? L : null, width: Wd >= 4 && Wd <= 40 ? Wd : null});
-  try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.removeItem(STORE); } catch(e) {}
-  location.reload();
+  armConfirm($('#genGo'), tr('确定替换并生成？', 'Replace & generate?'), () => {
+    const plan = planGen({area, ...GEN_LAYOUTS[li], layoutIndex: li,
+      length: L >= 4 && L <= 40 ? L : null, width: Wd >= 4 && Wd <= 40 ? Wd : null});
+    try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.removeItem(STORE); } catch(e) {}
+    location.reload();
+  });
 };
 $('#genRestore').onclick = () => {
-  if (!confirm(tr('恢复为原版样板户型？当前生成户型与布置将被清除。', 'Restore the original sample plan? The generated plan and its layout will be cleared.'))) return;
-  try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(STORE); } catch(e) {}
-  location.reload();
+  armConfirm($('#genRestore'), tr('确定恢复样板？', 'Restore sample?'), () => {
+    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(STORE); } catch(e) {}
+    location.reload();
+  });
 };
 </script>
 <script type="module">
