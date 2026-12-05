@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#fffdf9">
-<title>户型装修设计</title>
+<title>户型装修设计 · MORE9</title>
 <style>
 :root{
   --bg:#f3efe7; --paper:#f7f4ee; --panel:#fffdf9; --line:#e3dccf; --ink:#2b2824; --muted:#8a8174;
@@ -216,8 +216,8 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
 </style>
 <script type="importmap">
 {"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three":"vendor/three/build/three.module.js",
+  "three/addons/":"vendor/three/examples/jsm/"
 }}
 </script>
 </head>
@@ -284,6 +284,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
       <button class="btn chip" data-lang="en" title="English">EN</button>
     </div>
     <button class="btn" id="fullscreen" title="全屏 (Shift+F)" style="border:1px solid var(--line);background:#fff">⛶ 全屏</button>
+    <button class="btn primary" id="genOpen" title="按面积和格局自动生成一套新户型" data-en-title="Generate a new floor plan from area and layout" data-en="✦ Generate">✦ 生成户型</button>
     <details class="menu"><summary class="btn" data-en="File ▾">文件 ▾</summary>
       <div class="menu-pop">
         <button class="btn" id="exportPng" data-en="Export image">导出图片</button>
@@ -336,11 +337,60 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
     <span class="only2d">X <b id="cx">—</b></span><span class="only2d">Y <b id="cy">—</b></span>
     <span class="only2d"><span data-en="Scale">当前比例</span> <b id="ratio">—</b></span>
     <span id="hover" class="only2d"></span>
+    <span id="credit" data-en="Extended from the open-source project wy51ai/floorplan-3d (MIT)">基于开源项目 wy51ai/floorplan-3d（MIT 协议）二次开发</span>
     <span class="spacer"></span>
     <span id="tip"></span>
   </footer>
 </div>
 <div id="toast"></div>
+
+<div id="genMask" hidden>
+  <div class="gen-card" role="dialog" aria-modal="true" aria-labelledby="genTitle">
+    <h3 id="genTitle">生成户型</h3>
+    <p class="gen-note">按总面积与格局自动生成一套新户型：北排卧室、中部过道、南排餐厨与客厅。生成后可继续拖家具、拆改墙、看 3D 漫游。<b>生成会替换当前户型与布置。</b></p>
+    <div class="gen-grid">
+      <label>总面积（㎡）
+        <input id="genArea" type="number" min="30" max="400" step="1" value="89">
+      </label>
+      <label>格局
+        <select id="genLayout">
+          <option value="0">一室一厅一卫</option>
+          <option value="1">两室一厅一卫</option>
+          <option value="2">两室两厅一卫</option>
+          <option value="3">三室两厅一卫</option>
+          <option value="4" selected>三室两厅两卫</option>
+          <option value="5">四室两厅两卫</option>
+        </select>
+      </label>
+      <label>长（m，可选）
+        <input id="genL" type="number" min="4" max="40" step="0.1" placeholder="留空自动">
+      </label>
+      <label>宽（m，可选）
+        <input id="genW" type="number" min="4" max="40" step="0.1" placeholder="留空自动">
+      </label>
+    </div>
+    <div class="gen-actions">
+      <button class="btn danger" id="genRestore" hidden>恢复样板户型</button>
+      <span class="spacer"></span>
+      <button class="btn" id="genCancel">取消</button>
+      <button class="btn primary" id="genGo">生成</button>
+    </div>
+  </div>
+</div>
+<style>
+  #genMask{position:fixed;inset:0;z-index:200;background:rgba(43,40,36,.45);display:flex;align-items:center;justify-content:center;padding:16px}
+  #genMask[hidden]{display:none}
+  .gen-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 18px 50px rgba(43,40,36,.28);width:min(430px,94vw);padding:20px 20px 16px}
+  .gen-card h3{margin:0 0 6px;font-size:16px}
+  .gen-note{margin:0 0 14px;color:var(--muted);font-size:12px;line-height:1.6}
+  .gen-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+  .gen-grid label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+  .gen-grid input,.gen-grid select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:14px;width:100%}
+  .gen-grid input:focus,.gen-grid select:focus{outline:2px solid var(--accent-soft);border-color:var(--accent)}
+  .gen-actions{display:flex;align-items:center;gap:8px;margin-top:16px}
+  .gen-actions .spacer{flex:1}
+  #credit{color:var(--muted);white-space:nowrap}
+</style>
 
 <script>
 /* ======================= 多语言（中文 / English，默认中文） ======================= */
@@ -354,7 +404,7 @@ const s2t = s => S2T_PHRASES.reduce((a, [f, t]) => a.replaceAll(f, t), s).replac
 const tr = (zh, en) => LANG === 'en' ? en : LANG === 'zht' ? s2t(zh) : zh;
 // 内置的房间 / 材料 / 家具名称存的是中文；英文界面下显示译名，用户自己改过的名称原样显示
 const NAMES_EN = {
-  '主卧室':'Master Bedroom', '主卫浴':'Master Bath', '小孩房':"Kids' Room", '客卫浴':'Guest Bath', '洗衣阳台':'Laundry Balcony',
+  '主卧室':'Master Bedroom', '主卫浴':'Master Bath', '次卧':'Second Bedroom', '次卧二':'Bedroom 3', '阳台':'Balcony', '小孩房':"Kids' Room", '客卫浴':'Guest Bath', '洗衣阳台':'Laundry Balcony',
   '子女房':"Children's Room", '厨房':'Kitchen', '餐厅':'Dining', '过道':'Hallway', '客厅':'Living Room', '休闲阳台':'Leisure Balcony',
   '主卧飘窗':'Master Bay Window', '子女房飘窗':"Children's Bay Window",
   '橡木地板':'Oak Flooring', '胡桃木地板':'Walnut Flooring', '800 地砖':'800 Tile', '600 地砖':'600 Tile', '大理石':'Marble',
@@ -377,7 +427,7 @@ const nm = s => LANG === 'en' ? (NAMES_EN[s] ?? s) : LANG === 'zht' ? s2t(s) : s
 // 静态文案：元素上写 data-en / data-en-title，中文原文首次切换时存进 dataset
 function applyStaticLang(){
   document.documentElement.lang = {zh:'zh-CN', zht:'zh-TW', en:'en'}[LANG];
-  document.title = tr('户型装修设计', 'Floor Plan Designer');
+  document.title = tr('户型装修设计 · MORE9', 'Floor Plan Designer · MORE9');
   document.querySelectorAll('[data-en]').forEach(el => { el.dataset.zh ??= el.textContent; el.textContent = tr(el.dataset.zh, el.dataset.en); });
   document.querySelectorAll('[data-en-title]').forEach(el => { el.dataset.zhTitle ??= el.title; el.title = tr(el.dataset.zhTitle, el.dataset.enTitle); });
   document.querySelectorAll('#langSel [data-lang]').forEach(b => { const on = b.dataset.lang === LANG; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
@@ -392,7 +442,7 @@ function applyStaticLang(){
  *  右：3370/240/2760/240/3950 = 10560
  * ============================================================ */
 // 墙体：[x0,y0,x1,y1,类型]  b=承重(黑) e=外墙 n=可拆非承重 low=矮墙
-const WALLS = [
+let WALLS = [
   // 顶部外墙
   [1580,-240,2120,0,'b'],[1580,0,1820,300,'b'],[2120,-240,4580,0,'e'],[4580,-240,5140,0,'e'],
   [5760,-240,6050,0,'e'],[6050,-240,6600,0,'b'],[6360,0,6600,300,'b'],[6600,-240,9960,0,'e'],
@@ -420,7 +470,7 @@ const WALLS = [
   [6083,4600,6323,6610,'n'],[6323,6370,9960,6610,'n'],
 ];
 // 窗
-const WINS = [
+let WINS = [
   [5140,-240,5760,0],[1580,300,1820,3370],[-240,3370,1580,3610],[2180,3825,2420,4430],
   [10510,6370,12090,6610],[11850,6610,12090,9960],
   // 飘窗（主卧 / 子女房）
@@ -428,7 +478,7 @@ const WINS = [
   [10510,4110,11130,4210],[11030,4210,11130,5785],[10510,5785,11130,5885],
 ];
 // 平开门：洞口、铰点、关闭方向、开启方向、门宽
-const DOORS = [
+let DOORS = [
   {name:'小孩房门',rect:[4580,2400,4820,3280],h:[4580,3280],c:[0,-1],o:[-1,0],len:880},
   {name:'主卧门',rect:[6360,2400,6600,3280],h:[6600,3280],c:[0,-1],o:[1,0],len:880},
   {name:'主卫门',rect:[6360,1198,6600,1983],h:[6360,1198],c:[0,1],o:[-1,0],len:785},
@@ -437,12 +487,14 @@ const DOORS = [
   {name:'入户门',rect:[4580,8310,4820,9200],h:[4820,9200],c:[0,-1],o:[1,0],len:890,entry:true},
 ];
 // 推拉门
-const SLIDES = [
+let SLIDES = [
   {rect:[10270,7400,10510,9770],v:true},
   {rect:[1275,4950,2090,5190],v:false},
 ];
+// 飘窗洞口过梁（3D 建模用）：样板户型的两个飘窗洞口；生成户型时置空（见启动覆盖块）
+let LINTELS = [[10270,800,10510,2600],[10270,4260,10510,5740]];
 const R = (x0,y0,x1,y1) => [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
-const ROOMS = [
+let ROOMS = [
   {id:'master', name:'主卧室', poly:R(6600,0,10270,3370), mat:'wood', at:[8435,2420]},
   {id:'mbath', name:'主卫浴', poly:R(4820,0,6360,2080), mat:'antislip', at:[5980,1780]},
   {id:'kid', name:'小孩房', poly:R(1820,0,4580,3370), mat:'wood', at:[3380,2330]},
@@ -538,7 +590,7 @@ function defaultFurniture(){ return [
 
 function defaultState(){
   const rooms = {}; ROOMS.forEach(r => rooms[r.id] = {name:r.name, mat:r.mat});
-  return {furniture:defaultFurniture(), rooms, demolished:[], measures:[]};
+  return {furniture: GEN_PLAN ? GEN_PLAN.furniture.map(f => ({...f, id:uid()})) : defaultFurniture(), rooms, demolished:[], measures:[]};
 }
 
 const STORE = 'huxing-design-v1';
@@ -557,7 +609,279 @@ const PX_MM = 25.4 / 96;                       // 1 CSS px = 0.2646 mm
 const COARSE = matchMedia('(pointer:coarse)').matches;   // iPad / 手机等触屏为主的设备
 const TAP = COARSE ? 9 : 4;                    // 手指按下后移动超过该像素才算拖动
 const narrow = () => matchMedia('(max-width:1100px)').matches;
-const BOUNDS = {x:-1850, y:-1750, w:15600, h:14100};
+let BOUNDS = {x:-1850, y:-1750, w:15600, h:14100};
+
+/* ============ 生成户型（MORE9 二次开发）：启动时载入已保存的生成户型 ============
+ * 几何（WALLS/WINS/DOORS/SLIDES/ROOMS）在原版里是写死的样板户型；
+ * 若 localStorage 存有生成户型，进页面先整套替换几何并重算 BOUNDS，
+ * 之后 state 加载、2D 渲染、3D 建模走的全是原版路径。 */
+const GEN_KEY = 'huxing-genplan-v1';
+let GEN_PLAN = null;    // 当前生效的生成户型数据（null = 原版样板户型）
+let PLAN_DIMS = null;   // 生成户型的尺寸链数据 {top,bottom,left,W,H}
+try {
+  const g = JSON.parse(localStorage.getItem(GEN_KEY));
+  if (g && Array.isArray(g.rooms) && Array.isArray(g.walls) && Array.isArray(g.furniture)) {
+    WALLS = g.walls; WINS = g.wins; DOORS = g.doors; SLIDES = g.slides; ROOMS = g.rooms;
+    LINTELS = []; GEN_PLAN = g; PLAN_DIMS = g.dims || null;
+    const xs = WALLS.flatMap(w => [w[0], w[2]]), ys = WALLS.flatMap(w => [w[1], w[3]]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    BOUNDS = {x:x0 - 1600, y:y0 - 1550, w:x1 - x0 + 3200, h:y1 - y0 + 3000};
+  }
+} catch(e) {}
+
+/*__PLANGEN_START__*/
+/* ============================================================
+ *  户型生成器（MORE9 二次开发）：纯函数，不依赖 DOM / localStorage
+ *  输入 {area, beds, halls, baths, length, width, layoutIndex}
+ *    area 面积（㎡）；beds 卧室数 1-4；halls 厅数 1-2（客厅+餐厅）；
+ *    baths 卫浴数 1-2；length/width 长宽（m，可空，空则由面积推导）
+ *  输出与原版同构：{W,H,rooms,walls,wins,doors,slides,furniture,dims,...}
+ *  坐标约定与原版一致：单位 mm，原点 = 左上外墙内皮，x 向右，y 向下（南）。
+ *  房间多边形恰好铺满 [0..W]×[0..H]；外墙向外凸 240，内墙以分界线为中线、厚 240。
+ *  分区：北排 [客卫 | (主卫) | 次卧… | 主卧]，中为过道带，
+ *        南排 [厨房 | 餐厅 | 客厅 + 阳台]；入户门在西墙过道带。
+ * ============================================================ */
+function planGen(opt){
+  const o = Object.assign({area:89, beds:3, halls:2, baths:2, length:null, width:null, layoutIndex:-1}, opt || {});
+  const r10 = v => Math.round(v / 10) * 10;
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  let W, H;
+  if (o.length && o.width){ W = r10(o.length * 1000); H = r10(o.width * 1000); }
+  else if (o.length){ W = r10(o.length * 1000); H = r10(o.area * 1e6 / W); }
+  else if (o.width){ H = r10(o.width * 1000); W = r10(o.area * 1e6 / H); }
+  else { W = r10(Math.sqrt(o.area * 1.15) * 1000); H = r10(o.area * 1e6 / W); if (W < H){ const t = W; W = H; H = t; } }
+
+  const T = 240;                                            // 外墙厚
+  const NB = clamp(r10(H * 0.40), 2700, 4300);              // 北排进深
+  const CB = 1150;                                          // 过道带进深
+  const SB = H - NB - CB;                                   // 南排进深
+  const BD = clamp(r10(H * 0.17), 1200, 1600);              // 阳台进深
+  const SY = NB + CB;                                       // 南排起始 y
+
+  /* ---------------- 房间分区 ---------------- */
+  const rooms = [];
+  const RR = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const ctr = p => { const xs = p.map(q => q[0]), ys = p.map(q => q[1]); return [Math.round((Math.min(...xs) + Math.max(...xs)) / 2), Math.round((Math.min(...ys) + Math.max(...ys)) / 2)]; };
+  const addRoom = (id, name, poly, mat, at) => rooms.push({id, name, poly, mat, at: at || ctr(poly)});
+
+  const bathW = clamp(r10(W * 0.19), 1650, 2200);
+  // 主卧太窄时主卫不挖进主卧，改为北排独立一列（门开向过道）
+  const bedNames = ['次卧', '小孩房', '次卧二'];
+  const nSec = o.beds - 1;
+  const weights = []; for (let i = 0; i < nSec; i++) weights.push(1); weights.push(1.3);
+  const wSum = weights.reduce((a, b) => a + b, 0);
+  let mbathColW = 0;
+  const masterShare0 = Math.round((W - bathW) * 1.3 / wSum);   // 主卧预估宽度（未扣主卫列时）
+  if (o.baths >= 2 && masterShare0 < 2900) mbathColW = 1650;
+  const bedTot = W - bathW - mbathColW;
+  const cols = []; let cx0 = bathW + mbathColW;
+  weights.forEach((w, i) => { const cw = i === weights.length - 1 ? W - cx0 : r10(bedTot * w / wSum); cols.push({x0: cx0, x1: cx0 + cw, master: i === weights.length - 1}); cx0 += cw; });
+  const mb = cols[cols.length - 1];
+  let ensuite = null;
+  if (o.baths >= 2 && !mbathColW){
+    const ew = clamp(r10((mb.x1 - mb.x0) * 0.40), 1300, 1750), ed = clamp(r10(NB * 0.58), 1850, 2200);
+    ensuite = {x0: mb.x0, x1: mb.x0 + ew, y1: ed};
+  }
+  // 房间（顺序即面板 / 3D 房间列表顺序）
+  if (ensuite){
+    addRoom('master', '主卧室', [[mb.x0, ensuite.y1], [ensuite.x1, ensuite.y1], [ensuite.x1, 0], [mb.x1, 0], [mb.x1, NB], [mb.x0, NB]], 'wood',
+      [Math.round((mb.x0 + mb.x1) / 2), Math.round((ensuite.y1 + NB) / 2)]);
+    addRoom('mbath', '主卫浴', RR(ensuite.x0, 0, ensuite.x1, ensuite.y1), 'antislip');
+  } else {
+    addRoom('master', '主卧室', RR(mb.x0, 0, mb.x1, NB), 'wood');
+    if (mbathColW) addRoom('mbath', '主卫浴', RR(bathW, 0, bathW + mbathColW, NB), 'antislip');
+  }
+  cols.slice(0, -1).forEach((c, i) => addRoom('bed' + (i + 2), bedNames[i] || '次卧', RR(c.x0, 0, c.x1, NB), 'wood'));
+  addRoom('bath', '客卫浴', RR(0, 0, bathW, NB), 'antislip');
+  addRoom('hall', '过道', RR(0, NB, W, NB + CB), 'tile800', [Math.round(W * 0.62), NB + Math.round(CB / 2)]);
+  const kitchenW = clamp(r10(W * 0.24), 2300, 3000);
+  const diningW = o.halls >= 2 ? clamp(r10(W * 0.27), 2500, 3400) : 0;
+  const livingX0 = kitchenW + diningW, livW = W - livingX0;
+  addRoom('kitchen', '厨房', RR(0, SY, kitchenW, H), 'tile600');
+  if (diningW) addRoom('dining', '餐厅', RR(kitchenW, SY, livingX0, H), 'tile800');
+  addRoom('living', '客厅', RR(livingX0, SY, W, H - BD), 'tile800');
+  addRoom('balcony', '阳台', RR(livingX0, H - BD, W, H), 'walnut');
+
+  /* ---------------- 墙 / 窗 / 门 ---------------- */
+  const walls = [], wins = [], doors = [], slides = [];
+  const winRect = (edge, a0, a1) => edge === 'top' ? [a0, -T, a1, 0] : edge === 'bottom' ? [a0, H, a1, H + T] : edge === 'left' ? [-T, a0, 0, a1] : [W, a0, W + T, a1];
+  function extRun(edge, holes){
+    const horiz = edge === 'top' || edge === 'bottom', L = horiz ? W : H;
+    const from = horiz ? -T : 0, to = horiz ? L + T : L;
+    holes.slice().sort((p, q) => p.a0 - q.a0).forEach(h => { if (h.win) wins.push(winRect(edge, h.a0, h.a1)); });
+    let cur = from;
+    const spans = [];
+    holes.slice().sort((p, q) => p.a0 - q.a0).forEach(h => { if (h.a0 > cur) spans.push([cur, h.a0]); cur = Math.max(cur, h.a1); });
+    if (cur < to) spans.push([cur, to]);
+    spans.forEach(([a0, a1]) => {
+      if (a1 - a0 < 30) return;
+      const type = (a0 <= from + 1 || a1 >= to - 1) ? 'b' : 'e';
+      const r = winRect(edge, a0, a1); walls.push([r[0], r[1], r[2], r[3], type]);
+    });
+  }
+  function inH(y, x0, x1, gaps){
+    let cur = x0;
+    (gaps || []).slice().sort((a, b) => a[0] - b[0]).forEach(g => { if (g[0] > cur) walls.push([cur, y - 120, g[0], y + 120, 'n']); cur = Math.max(cur, g[1]); });
+    if (cur < x1) walls.push([cur, y - 120, x1, y + 120, 'n']);
+  }
+  function inV(x, y0, y1, gaps){
+    let cur = y0;
+    (gaps || []).slice().sort((a, b) => a[0] - b[0]).forEach(g => { if (g[0] > cur) walls.push([x - 120, cur, x + 120, g[0], 'n']); cur = Math.max(cur, g[1]); });
+    if (cur < y1) walls.push([x - 120, cur, x + 120, y1, 'n']);
+  }
+  const winC = (c0, c1, w) => { const c = (c0 + c1) / 2; return [Math.round(c - w / 2), Math.round(c + w / 2)]; };
+  // 外墙（运行顺序决定 wins 顺序：首个窗给客卫，3D 里作高窗台隐私窗）
+  extRun('left', [
+    {a0: NB / 2 - 350, a1: NB / 2 + 350, win: 1},
+    {a0: NB + 95, a1: NB + 1055, win: 0},
+    {a0: SY + (SB - 1100) / 2, a1: SY + (SB + 1100) / 2, win: 1},
+  ]);
+  const topHoles = [];
+  if (ensuite) topHoles.push({a0: ensuite.x0 + (ensuite.x1 - ensuite.x0 - 600) / 2, a1: ensuite.x0 + (ensuite.x1 - ensuite.x0 + 600) / 2, win: 1});
+  if (mbathColW) { const [a0, a1] = winC(bathW, bathW + mbathColW, 600); topHoles.push({a0, a1, win: 1}); }
+  cols.forEach(c => { const [a0, a1] = winC(c.x0, c.x1, clamp(r10((c.x1 - c.x0) * 0.52), 1100, 1800)); topHoles.push({a0, a1, win: 1}); });
+  extRun('top', topHoles);
+  extRun('right', [
+    {a0: NB / 2 - clamp(r10(NB * 0.5), 1200, 1800) / 2, a1: NB / 2 + clamp(r10(NB * 0.5), 1200, 1800) / 2, win: 1},
+    {a0: (SY + H - BD) / 2 - 750, a1: (SY + H - BD) / 2 + 750, win: 1},
+  ]);
+  const botHoles = [{a0: (kitchenW - 1200) / 2, a1: (kitchenW + 1200) / 2, win: 1}];
+  if (diningW) { const [a0, a1] = winC(kitchenW, livingX0, 1500); botHoles.push({a0, a1, win: 1}); }
+  botHoles.push({a0: livingX0 + 250, a1: W - 250, win: 1});
+  extRun('bottom', botHoles);
+  // 内墙
+  const bedDoorGap = c => [c.x0 + 260, c.x0 + 1120];
+  const nbGaps = [[bathW - 1080, bathW - 220]]; cols.forEach(c => nbGaps.push(bedDoorGap(c)));
+  if (mbathColW) nbGaps.push([bathW + 260, bathW + 1120]);
+  inH(NB, 0, W, nbGaps);
+  const lc = livingX0 + livW / 2;
+  const livGap = livW >= 1800 ? [lc - 750, lc + 750] : [livingX0 + 100, W - 100];
+  const sbGaps = [[kitchenW - 1120, kitchenW - 260], livGap];
+  if (diningW) { const dc = kitchenW + diningW / 2; sbGaps.push([dc - 650, dc + 650]); }
+  inH(SY, 0, W, sbGaps);
+  const boundsX = [bathW]; if (mbathColW) boundsX.push(bathW + mbathColW);
+  cols.slice(0, -1).forEach(c => boundsX.push(c.x1));
+  boundsX.forEach(bx => inV(bx, 0, NB, []));
+  if (ensuite){
+    inV(ensuite.x1, 0, ensuite.y1, [[ensuite.y1 - 860, ensuite.y1]]);
+    inH(ensuite.y1, ensuite.x0, ensuite.x1, []);
+  }
+  inV(kitchenW, SY, H, [[SY, SY + 1100]]);
+  if (diningW) inV(livingX0, H - BD, H, []);
+  const slideW = clamp(r10(livW * 0.40), 1600, 2400), slideA0 = livingX0 + 100;
+  inH(H - BD, livingX0, W, [[slideA0, slideA0 + slideW]]);
+  slides.push({rect: [slideA0, H - BD - 120, slideA0 + slideW, H - BD + 120], v: false});
+  // 门
+  doors.push({name: '入户门', rect: [-T, NB + 95, 0, NB + 1055], h: [0, NB + 1055], c: [0, -1], o: [1, 0], len: 960, entry: true});
+  const doorH = (name, g, y, intoNorth) => doors.push({name, rect: [g[0], y - 120, g[1], y + 120], h: [g[1], y - 120], c: [-1, 0], o: [0, intoNorth ? -1 : 1], len: g[1] - g[0]});
+  doorH('客卫门', [bathW - 1080, bathW - 220], NB, true);
+  if (mbathColW) doorH('主卫门', [bathW + 260, bathW + 1120], NB, true);
+  cols.forEach((c, i) => doorH((c.master ? '主卧' : (bedNames[i] || '次卧')) + '门', bedDoorGap(c), NB, true));
+  if (ensuite) doors.push({name: '主卫门', rect: [ensuite.x1 - 120, ensuite.y1 - 860, ensuite.x1 + 120, ensuite.y1], h: [ensuite.x1 - 120, ensuite.y1], c: [0, -1], o: [-1, 0], len: 860});
+  doors.push({name: '厨房门', rect: [kitchenW - 1120, SY - 120, kitchenW - 260, SY + 120], h: [kitchenW - 1120, SY + 120], c: [1, 0], o: [0, 1], len: 860});
+
+  /* ---------------- 默认家具（与原版 state.furniture 同构，无 id） ---------------- */
+  const FC = {bed: '#c9d6df', nightstand: '#e8dccb', wardrobe: '#efe6d8', desk: '#e2cfb4', chair: '#cfc6b8', bookshelf: '#e2cfb4',
+    shower: '#e4edf2', toilet: '#ffffff', vanity: '#eef1f3', counter: '#e9e5de', stove: '#dcdcdc', ksink: '#e1e6ea',
+    fridge: '#dfe4e8', table: '#e2cfb4', cabinet: '#efe6d8', rug: '#d9cbb8', tvstand: '#e2cfb4', sofa: '#b7c4b0',
+    coffeetable: '#e8dccb', armchair: '#d6b99a', shoecab: '#efe6d8', plant: '#a9c39b'};
+  const furniture = [];
+  const fu = (type, name, cx, cy, w, d, rot, color) => furniture.push({type, name, cx: Math.round(cx), cy: Math.round(cy), w, d, rot: rot || 0, color: color || FC[type] || '#eeeeee'});
+  const M = 130;   // 家具离墙（墙中线）留量
+  function furnishBath(x0, x1){
+    const bw = x1 - x0, ss = bw >= 1850 ? 900 : 800, vw = bw >= 1850 ? 800 : 700;
+    fu('shower', '淋浴房', x0 + M + ss / 2, M + ss / 2, ss, ss);
+    fu('vanity', '浴室柜', x1 - M - vw / 2, M + 250, vw, 500);
+    fu('toilet', '马桶', x1 - M - 200, 1300, 400, 700);
+  }
+  furnishBath(0, bathW);
+  if (mbathColW) furnishBath(bathW, bathW + mbathColW);
+  if (ensuite){
+    fu('shower', '淋浴房', ensuite.x0 + M + 450, M + 450, 900, 900);
+    fu('toilet', '马桶', ensuite.x1 - M - 200, 1000, 400, 700);
+    fu('vanity', '浴室柜', ensuite.x1 - M - 400, ensuite.y1 - M - 250, 800, 500, 180);
+  }
+  cols.forEach(c => {
+    const rw = c.x1 - c.x0;
+    if (c.master){
+      const zx0 = ensuite ? ensuite.x1 : c.x0, zw = c.x1 - zx0;
+      const bedW = zw >= 2100 ? 1800 : zw >= 1600 ? 1500 : 1200;
+      const bcx = Math.round(zx0 + zw / 2);
+      fu('bed', bedW === 1800 ? '双人床 1.8m' : bedW === 1500 ? '双人床 1.5m' : '单人床', bcx, M + 1000, bedW, 2000, 0, bedW === 1800 ? '#c9d6df' : bedW === 1500 ? '#d8c7dc' : '#e8d5b5');
+      if (bcx - bedW / 2 - 510 >= zx0 + 20) fu('nightstand', '床头柜', bcx - bedW / 2 - 255, M + 200, 450, 400);
+      if (bcx + bedW / 2 + 510 <= c.x1 - 20) fu('nightstand', '床头柜', bcx + bedW / 2 + 255, M + 200, 450, 400);
+      const ww = Math.min(2400, rw - 1700);
+      if (ww >= 1000 && (!ensuite || rw - 60 - ww >= ensuite.x1 - c.x0 + 40 || ensuite.y1 <= NB - 700))
+        fu('wardrobe', '衣柜', c.x1 - 60 - ww / 2, NB - M - 300, ww, 600, 180);
+      else if (ensuite){
+        const wl = Math.min(1600, NB - ensuite.y1 - 300);
+        if (wl >= 1000) fu('wardrobe', '衣柜', c.x1 - M - 300, NB - M - wl / 2, wl, 600, 90);
+      }
+    } else {
+      const bedW = rw >= 2150 ? 1500 : 1200;
+      const bcx = c.x0 + M + bedW / 2;
+      fu('bed', bedW === 1500 ? '双人床 1.5m' : '单人床', bcx, M + 1000, bedW, 2000, 0, bedW === 1500 ? '#d8c7dc' : '#e8d5b5');
+      if (bcx + bedW / 2 + 510 <= c.x1 - 20) fu('nightstand', '床头柜', bcx + bedW / 2 + 255, M + 200, 450, 400);
+      const wl = Math.min(2000, NB - 500);
+      if (wl >= 1100) fu('wardrobe', '衣柜', c.x1 - M - 300, M + wl / 2, wl, 600, 90);
+      if (NB >= 3300 && rw >= 2500){
+        fu('desk', '书桌', c.x1 - M - 300, NB - M - 600, 1200, 600, 90);
+        fu('chair', '椅子', c.x1 - M - 300 - 490, NB - M - 600, 450, 480, 270);
+      }
+    }
+  });
+  // 过道：入户旁鞋柜
+  fu('shoecab', '鞋柜', 560, NB + M + 175, 1000, 350);
+  // 厨房
+  fu('counter', '橱柜台面', M + 300, SY + SB / 2, SB - 500, 600, 270);
+  fu('stove', '燃气灶', M + 300, SY + 900, 750, 450, 270);
+  const cl2 = kitchenW - 1600;
+  if (cl2 >= 900){ fu('counter', '橱柜台面', 800 + cl2 / 2, H - M - 300, cl2, 600, 180); fu('ksink', '水槽', 800 + cl2 / 2, H - M - 300, 800, 450, 180); }
+  fu('fridge', '冰箱', kitchenW - M - 350, H - M - 350, 700, 700);
+  // 餐厅 / 一厅时在客厅西区放餐桌
+  const dineAt = (dcx, dcy) => {
+    fu('table', '餐桌', dcx, dcy, 1400, 800);
+    fu('chair', '餐椅', dcx - 350, dcy - 640, 450, 480, 180); fu('chair', '餐椅', dcx + 350, dcy - 640, 450, 480, 180);
+    fu('chair', '餐椅', dcx - 350, dcy + 640, 450, 480, 0); fu('chair', '餐椅', dcx + 350, dcy + 640, 450, 480, 0);
+  };
+  if (diningW){
+    dineAt(kitchenW + diningW / 2, SY + SB / 2);
+    if (SB >= 3900) fu('cabinet', '餐边柜', kitchenW + M + 200, SY + SB / 2, 1600, 400, 90);
+  } else dineAt(kitchenW + 1350, SY + SB / 2);
+  // 客厅：电视柜借过道南墙东段，沙发对放，地毯茶几居中
+  const segA = lc + 750, segLen = W - segA;
+  let tvCx = Math.round(livingX0 + livW / 2), sofaW = 0;
+  if (segLen >= 1500){
+    const tw = Math.min(2200, segLen - 100); tvCx = Math.round(segA + segLen / 2);
+    fu('tvstand', '电视柜', tvCx, SY + M + 200, tw, 400);
+    sofaW = 2400;
+    let scx = Math.min(tvCx, W - 80 - sofaW / 2);
+    if (scx - sofaW / 2 < slideA0 + slideW + 120){ sofaW = 1700; scx = Math.min(tvCx, W - 80 - sofaW / 2); }
+    if (scx - sofaW / 2 < slideA0 + slideW + 120) scx = Math.max(scx, slideA0 + slideW + 120 + sofaW / 2);
+    const scy = H - BD - M - 450;
+    fu('sofa', sofaW === 2400 ? '三人沙发' : '双人沙发', scx, scy, sofaW, 900, 180);
+    const rcy = Math.round((SY + H - BD) / 2);
+    fu('rug', '地毯', scx, rcy, sofaW, 1500);
+    fu('coffeetable', '茶几', scx, rcy, 1300, 650);
+  }
+  if (livW >= 2600) fu('armchair', '单人沙发', livingX0 + 480, SY + 500, 850, 850, 90);
+  // 阳台
+  const bcx = livingX0 + livW / 2, bcy = H - BD / 2;
+  if (livW >= 2100){ fu('armchair', '休闲椅', bcx - 520, bcy, 750, 800, 90, '#d6b99a'); fu('armchair', '休闲椅', bcx + 520, bcy, 750, 800, 270, '#d6b99a'); }
+  if (livW >= 3000) fu('plant', '绿植', W - 310, H - 310, 500, 500);
+
+  const dims = {
+    top: [bathW, ...(mbathColW ? [mbathColW] : []), ...cols.map(c => c.x1 - c.x0)],
+    bottom: [kitchenW, ...(diningW ? [diningW] : []), livW],
+    left: [NB, CB, SB], W, H,
+  };
+  const cn = ['一', '两', '三', '四'][o.beds - 1] + '室' + (o.halls >= 2 ? '两厅' : '一厅') + (o.baths >= 2 ? '两卫' : '一卫');
+  return {W, H, area: o.area, layoutIndex: o.layoutIndex, layoutName: cn,
+    layoutNameEn: o.beds + 'BR ' + (o.halls >= 2 ? '2LR' : '1LR') + ' ' + (o.baths >= 2 ? '2BA' : '1BA'),
+    rooms, walls, wins, doors, slides, furniture, dims};
+}
+/*__PLANGEN_END__*/
+
 const $ = s => document.querySelector(s);
 const svg = $('#plan');
 
@@ -776,9 +1100,16 @@ function renderOpenings(){
     if (v){ const L = y1-y0, m = (x0+x1)/2; s += `<rect x="${m-45}" y="${y0}" width="40" height="${L*.55}" fill="#fff" ${DS}/><rect x="${m+5}" y="${y1-L*.55}" width="40" height="${L*.55}" fill="#fff" ${DS}/>`; }
     else { const L = x1-x0, m = (y0+y1)/2; s += `<rect x="${x0}" y="${m-45}" width="${L*.55}" height="40" fill="#fff" ${DS}/><rect x="${x1-L*.55}" y="${m+5}" width="${L*.55}" height="40" fill="#fff" ${DS}/>`; }
   });
-  // 入户标识
-  s += `<path d="M3350 8755H4350M4150 8600L4400 8755L4150 8910" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+  // 入户标识：生成户型按入户门位置计算（西墙入户，箭头在门外指向门），样板户型用原图位置
+  const ed = DOORS.find(d => d.entry);
+  if (GEN_PLAN && ed){
+    const cy = (ed.rect[1] + ed.rect[3]) / 2, sx = ed.rect[0] - 1230, ex = ed.rect[0] - 230;
+    s += `<path d="M${sx} ${cy}H${ex}M${ex-250} ${cy-155}L${ex} ${cy}L${ex-250} ${cy+155}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        <text x="${sx+30}" y="${cy-155}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
+  } else {
+    s += `<path d="M3350 8755H4350M4150 8600L4400 8755L4150 8910" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="3380" y="8600" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
+  }
   $('#gOpen').innerHTML = s;
 }
 
@@ -805,11 +1136,20 @@ function renderDims(){
     return s;
   };
   const g = $('#gDims');
-  g.innerHTML =
-    chain(true,-750,0,[1580,240,2760,240,1540,240,3670]) + chain(true,-1250,0,[10270]) +
-    chain(true,11350,0,[2180,240,2160,240,5450,240,1340]) + chain(true,11850,0,[11850]) +
-    chain(false,-800,0,[3370,1580,240,2770,240,2360]) + chain(false,-1300,0,[10560]) +
-    chain(false,12750,0,[3370,240,2760,240,3950]) + chain(false,13250,0,[10560]);
+  if (PLAN_DIMS){
+    const d = PLAN_DIMS;
+    g.innerHTML =
+      chain(true,-750,0,d.top) + chain(true,-1250,0,[d.W]) +
+      chain(true,d.H+790,0,d.bottom) + chain(true,d.H+1290,0,[d.W]) +
+      chain(false,-800,0,d.left) + chain(false,-1300,0,[d.H]) +
+      chain(false,d.W+900,0,d.left) + chain(false,d.W+1400,0,[d.H]);
+  } else {
+    g.innerHTML =
+      chain(true,-750,0,[1580,240,2760,240,1540,240,3670]) + chain(true,-1250,0,[10270]) +
+      chain(true,11350,0,[2180,240,2160,240,5450,240,1340]) + chain(true,11850,0,[11850]) +
+      chain(false,-800,0,[3370,1580,240,2770,240,2360]) + chain(false,-1300,0,[10560]) +
+      chain(false,12750,0,[3370,240,2760,240,3950]) + chain(false,13250,0,[10560]);
+  }
   g.setAttribute('display', ui.layers.dims ? 'inline' : 'none');
 }
 
@@ -868,7 +1208,9 @@ function renderAll(){
 
 function updateHeader(){
   const tot = ROOMS.filter(r => r.counted !== false).reduce((a,r) => a + area(r.poly), 0);
-  $('#subtitle').textContent = tr(`套内使用面积约 ${fmt(tot)} m² · 尺寸单位 mm · 原图比例 1:60`, `Net floor area ≈ ${fmt(tot)} m² · Units: mm · Original scale 1:60`);
+  $('#subtitle').textContent = GEN_PLAN
+    ? tr(`套内使用面积约 ${fmt(tot)} m² · 尺寸单位 mm · 生成户型 ${GEN_PLAN.W} × ${GEN_PLAN.H} mm`, `Net floor area ≈ ${fmt(tot)} m² · Units: mm · Generated plan ${GEN_PLAN.W} × ${GEN_PLAN.H} mm`)
+    : tr(`套内使用面积约 ${fmt(tot)} m² · 尺寸单位 mm · 原图比例 1:60`, `Net floor area ≈ ${fmt(tot)} m² · Units: mm · Original scale 1:60`);
   $('#undo').disabled = !undoStack.length; $('#redo').disabled = !redoStack.length;
   $('#undo').style.opacity = undoStack.length ? 1 : .4; $('#redo').style.opacity = redoStack.length ? 1 : .4;
 }
@@ -1505,6 +1847,47 @@ applyStaticLang(); syncFullscreen();
 buildDefs(); buildLib(); renderOpenings(); renderDims();
 $('#tip').textContent = TIPS()['2d'];
 fitView(); renderAll();
+
+/* ======================= 生成户型面板（MORE9 二次开发） ======================= */
+const GEN_LAYOUTS = [
+  {beds:1, halls:1, baths:1}, {beds:2, halls:1, baths:1}, {beds:2, halls:2, baths:1},
+  {beds:3, halls:2, baths:1}, {beds:3, halls:2, baths:2}, {beds:4, halls:2, baths:2},
+];
+if (GEN_PLAN){
+  const b = document.querySelector('.brand b');
+  if (b){ const zh = GEN_PLAN.layoutName + ' · 装修设计'; b.textContent = tr(zh, GEN_PLAN.layoutNameEn + ' · Interior Design'); b.dataset.zh = zh; b.dataset.en = GEN_PLAN.layoutNameEn + ' · Interior Design'; }
+}
+const genMask = $('#genMask');
+function openGen(){
+  if (GEN_PLAN){
+    $('#genArea').value = Math.round(GEN_PLAN.W * GEN_PLAN.H / 1e6);
+    if (GEN_PLAN.layoutIndex >= 0) $('#genLayout').value = String(GEN_PLAN.layoutIndex);
+    $('#genL').value = (GEN_PLAN.W / 1000).toFixed(1);
+    $('#genW').value = (GEN_PLAN.H / 1000).toFixed(1);
+    $('#genRestore').hidden = false;
+  } else $('#genRestore').hidden = true;
+  genMask.hidden = false;
+}
+function closeGen(){ genMask.hidden = true; }
+$('#genOpen').onclick = openGen;
+$('#genCancel').onclick = closeGen;
+genMask.addEventListener('pointerdown', e => { if (e.target === genMask) closeGen(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !genMask.hidden) closeGen(); });
+$('#genGo').onclick = () => {
+  const area = parseFloat($('#genArea').value);
+  if (!(area >= 30 && area <= 400)) return toast(tr('请填写 30–400 之间的总面积', 'Enter a total area between 30 and 400'));
+  const li = +$('#genLayout').value, L = parseFloat($('#genL').value), Wd = parseFloat($('#genW').value);
+  if (!confirm(tr('生成新户型将替换当前户型与全部布置，确定继续？', 'A new plan will replace the current plan and layout. Continue?'))) return;
+  const plan = planGen({area, ...GEN_LAYOUTS[li], layoutIndex: li,
+    length: L >= 4 && L <= 40 ? L : null, width: Wd >= 4 && Wd <= 40 ? Wd : null});
+  try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.removeItem(STORE); } catch(e) {}
+  location.reload();
+};
+$('#genRestore').onclick = () => {
+  if (!confirm(tr('恢复为原版样板户型？当前生成户型与布置将被清除。', 'Restore the original sample plan? The generated plan and its layout will be cleared.'))) return;
+  try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(STORE); } catch(e) {}
+  location.reload();
+};
 </script>
 <script type="module">
 /* ============================================================
@@ -2313,7 +2696,7 @@ function buildArch(){
     colliders.push([wx(w[0]), wz(w[1]), wx(w[2]), wz(w[3])]);
   });
   // 门洞、飘窗洞口上方过梁
-  [...DOORS.map(d => [d.rect, 2.1]), ...SLIDES.map(s => [s.rect, s.v ? 2.4 : 2.1]), [[10270,800,10510,2600], 2.4], [[10270,4260,10510,5740], 2.4]]
+  [...DOORS.map(d => [d.rect, 2.1]), ...SLIDES.map(s => [s.rect, s.v ? 2.4 : 2.1]), ...LINTELS.map(r => [r, 2.4])]
     .forEach(([r, h]) => { if (top > h) wallBox(r, h, top); });
   WINS.forEach((r, i) => {
     const sill = i === 0 ? 1.4 : i >= 6 ? .45 : .9, head = 2.4;
