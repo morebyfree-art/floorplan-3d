@@ -285,6 +285,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
     </div>
     <button class="btn" id="fullscreen" title="全屏 (Shift+F)" style="border:1px solid var(--line);background:#fff">⛶ 全屏</button>
     <button class="btn primary" id="genOpen" title="按面积和格局自动生成一套新户型" data-en-title="Generate a new floor plan from area and layout" data-en="✦ Generate">✦ 生成户型</button>
+    <button class="btn" id="editOpen" title="搭积木式自定义户型：拖拽房间块拼出任意形状" data-en-title="Build your own plan from room blocks" data-en="✎ Custom">✎ 自定义户型</button>
     <details class="menu"><summary class="btn" data-en="File ▾">文件 ▾</summary>
       <div class="menu-pop">
         <button class="btn" id="exportPng" data-en="Export image">导出图片</button>
@@ -315,6 +316,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
       <g id="gDims" pointer-events="none"></g>
       <g id="gMeasure" pointer-events="none"></g>
       <g id="gSel"></g>
+      <g id="gEdit"></g>
     </svg>
     <div id="view3d">
       <div id="walkOverlay"><div><h3 data-en="Walk mode">漫游模式</h3>
@@ -390,6 +392,42 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
   .gen-actions{display:flex;align-items:center;gap:8px;margin-top:16px}
   .gen-actions .spacer{flex:1}
   #credit{color:var(--muted);white-space:nowrap}
+</style>
+
+<div id="editPanel" hidden>
+  <div class="ed-head">
+    <b id="edTitle">自定义户型</b>
+    <div class="grp seg" id="edModes" role="group">
+      <button class="btn on" data-edmode="blocks">房间块</button>
+      <button class="btn" data-edmode="openings">门窗</button>
+    </div>
+    <span class="spacer"></span>
+    <button class="btn danger" id="edRestore" hidden>恢复样板</button>
+    <button class="btn" id="edExit">退出编辑</button>
+    <button class="btn primary" id="edApply">✓ 生成户型</button>
+  </div>
+  <div class="ed-row" id="edPalette"></div>
+  <div class="ed-row" id="edProps" hidden>
+    <label>类型 <select id="edType"></select></label>
+    <label>名称 <input id="edName" type="text"></label>
+    <span id="edSize" class="muted"></span>
+    <button class="btn" id="edDup">复制</button>
+    <button class="btn danger" id="edDel">删除</button>
+  </div>
+</div>
+<style>
+  #editPanel{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:160;width:min(900px,96vw);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 14px 40px rgba(43,40,36,.25);padding:10px 12px}
+  #editPanel[hidden]{display:none}
+  #editPanel .ed-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  #editPanel .ed-head .spacer{flex:1}
+  #editPanel .ed-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+  #editPanel .ed-row[hidden]{display:none}
+  #editPanel .ed-type i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;border:1px solid rgba(43,40,36,.35);vertical-align:-1px}
+  #editPanel .ed-note{font-size:12px;line-height:1.6}
+  #editPanel label{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)}
+  #editPanel select,#editPanel input[type=text]{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:13px}
+  #editPanel input[type=text]{width:110px}
+  #edSize{font-size:12px}
 </style>
 
 <script>
@@ -590,7 +628,7 @@ function defaultFurniture(){ return [
 
 function defaultState(){
   const rooms = {}; ROOMS.forEach(r => rooms[r.id] = {name:r.name, mat:r.mat});
-  return {furniture: GEN_PLAN ? GEN_PLAN.furniture.map(f => ({...f, id:uid()})) : defaultFurniture(), rooms, demolished:[], measures:[]};
+  return {furniture: (GEN_PLAN || CUSTOM_PLAN) ? (GEN_PLAN || CUSTOM_PLAN).furniture.map(f => ({...f, id:uid()})) : defaultFurniture(), rooms, demolished:[], measures:[]};
 }
 
 const STORE = 'huxing-design-v1';
@@ -623,6 +661,25 @@ try {
   if (g && Array.isArray(g.rooms) && Array.isArray(g.walls) && Array.isArray(g.furniture)) {
     WALLS = g.walls; WINS = g.wins; DOORS = g.doors; SLIDES = g.slides; ROOMS = g.rooms;
     LINTELS = []; GEN_PLAN = g; PLAN_DIMS = g.dims || null;
+    const xs = WALLS.flatMap(w => [w[0], w[2]]), ys = WALLS.flatMap(w => [w[1], w[3]]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    BOUNDS = {x:x0 - 1600, y:y0 - 1550, w:x1 - x0 + 3200, h:y1 - y0 + 3000};
+  }
+} catch(e) {}
+
+/* ============ 自定义户型（MORE9 二期）：启动时按 huxing-active 指针载入 ============
+ * 指针 'custom' → 自定义户型优先于生成户型；无指针时保持一期行为（生成户型优先）；
+ * 没有生成户型时，只要存有自定义户型就载入它。挂载方式与生成户型完全一致。 */
+const CUSTOM_KEY = 'huxing-custom-v1';
+const ACTIVE_KEY = 'huxing-active';
+let CUSTOM_PLAN = null;   // 当前生效的自定义户型数据（null = 未生效）
+try {
+  const c = JSON.parse(localStorage.getItem(CUSTOM_KEY));
+  const activeP = localStorage.getItem(ACTIVE_KEY);
+  if (c && Array.isArray(c.rooms) && Array.isArray(c.walls) && Array.isArray(c.furniture)
+      && (activeP === 'custom' || !GEN_PLAN)) {
+    WALLS = c.walls; WINS = c.wins; DOORS = c.doors; SLIDES = c.slides; ROOMS = c.rooms;
+    LINTELS = []; GEN_PLAN = null; CUSTOM_PLAN = c; PLAN_DIMS = c.dims || null;
     const xs = WALLS.flatMap(w => [w[0], w[2]]), ys = WALLS.flatMap(w => [w[1], w[3]]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     BOUNDS = {x:x0 - 1600, y:y0 - 1550, w:x1 - x0 + 3200, h:y1 - y0 + 3000};
@@ -882,6 +939,378 @@ function planGen(opt){
 }
 /*__PLANGEN_END__*/
 
+/*__CUSTOM_START__*/
+/* ============================================================
+ *  自定义户型（MORE9 二期）：积木块 → 户型几何的纯函数换算（无 DOM 依赖）
+ *  blocks: [{id,type,name,x,y,w,h}]，mm，块互不重叠（编辑器保证），坐标为编辑器坐标；
+ *  openings: {segKey: mode}，外墙段 mode ∈ win|door|none（默认 win），
+ *            共享段 mode ∈ door|slide|none（默认：涉阳台且段长 ≥1400 为 slide，否则 door）。
+ *  segKey 由 inKey()/exKey() 生成（基于原始块坐标，换算前后一致，编辑器据此恢复设置）。
+ *  输出与 planGen 同构 {W,H,rooms,walls,wins,doors,slides,furniture,dims}，
+ *  另带 blocks/openings 回显，供编辑器再次打开时恢复积木布局。
+ *  约定与 planGen 一致：原点 = 并集左上内角；外墙带厚 240 向外；内墙以共享线为中线厚 240。
+ * ============================================================ */
+const ROOM_TYPES = {
+  living:  {name:'客厅',   en:'Living Room',    w:4500, h:3600, mat:'tile800',  color:'#d9e2c8'},
+  master:  {name:'主卧',   en:'Master Bedroom', w:4000, h:3300, mat:'wood',     color:'#c9d6df'},
+  bedroom: {name:'次卧',   en:'Bedroom',        w:3600, h:3300, mat:'wood',     color:'#d8c7dc'},
+  kitchen: {name:'厨房',   en:'Kitchen',        w:3000, h:2600, mat:'tile600',  color:'#f2d5a0'},
+  bath:    {name:'卫生间', en:'Bathroom',       w:2200, h:1800, mat:'antislip', color:'#bcd6e4'},
+  dining:  {name:'餐厅',   en:'Dining',         w:3600, h:3000, mat:'tile800',  color:'#e8d3ae'},
+  balcony: {name:'阳台',   en:'Balcony',        w:3600, h:1500, mat:'walnut',   color:'#cfe0b8'},
+  study:   {name:'书房',   en:'Study',          w:3300, h:3000, mat:'wood',     color:'#d5cbe8'},
+  hall:    {name:'过道',   en:'Hallway',        w:3000, h:1200, mat:'tile800',  color:'#e6ddcb'},
+  storage: {name:'储物间', en:'Storage',        w:2000, h:1800, mat:'tile800',  color:'#d8d2c4'},
+};
+const inKey = s => `in|${[s.a, s.b].sort().join('|')}|${s.axis}|${s.fixed}`;
+const exKey = s => `ex|${s.block}|${s.side}|${s.a0}|${s.a1}`;
+
+/* 两块贴合的共享段：axis 'v' = 共享线为竖线 x=fixed、区间沿 y；'h' 同理 */
+function sharedSegs(blocks){
+  const segs = [];
+  for (let i = 0; i < blocks.length; i++) for (let j = i + 1; j < blocks.length; j++){
+    const A = blocks[i], B = blocks[j];
+    const test = (axis, fixed, touch) => {
+      if (!touch) return;
+      const a0 = axis === 'v' ? Math.max(A.y, B.y) : Math.max(A.x, B.x);
+      const a1 = axis === 'v' ? Math.min(A.y + A.h, B.y + B.h) : Math.min(A.x + A.w, B.x + B.w);
+      if (a1 - a0 >= 100) segs.push({axis, fixed, a0, a1, len: a1 - a0, a: A.id, b: B.id});
+    };
+    test('v', A.x + A.w, B.x === A.x + A.w);
+    test('v', B.x + B.w, A.x === B.x + B.w);
+    test('h', A.y + A.h, B.y === A.y + A.h);
+    test('h', B.y + B.h, A.y === B.y + B.h);
+  }
+  return segs;
+}
+
+/* 外墙段：每块每条边减去被共享段覆盖的区间，剩余即朝向室外的段 */
+function exteriorSegs(blocks, shared){
+  const segs = [];
+  const subtract = (a0, a1, cov) => {
+    let parts = [[a0, a1]];
+    for (const [s, e] of cov){
+      const np = [];
+      for (const [p, q] of parts){
+        if (e <= p || s >= q){ np.push([p, q]); continue; }
+        if (s > p) np.push([p, s]);
+        if (e < q) np.push([e, q]);
+      }
+      parts = np;
+    }
+    return parts.filter(([p, q]) => q - p >= 100);
+  };
+  for (const b of blocks){
+    const edges = [
+      {side:'N', axis:'h', fixed:b.y,       a0:b.x, a1:b.x + b.w},
+      {side:'S', axis:'h', fixed:b.y + b.h, a0:b.x, a1:b.x + b.w},
+      {side:'W', axis:'v', fixed:b.x,       a0:b.y, a1:b.y + b.h},
+      {side:'E', axis:'v', fixed:b.x + b.w, a0:b.y, a1:b.y + b.h},
+    ];
+    for (const e of edges){
+      const cov = shared
+        .filter(s => s.axis === e.axis && s.fixed === e.fixed && (s.a === b.id || s.b === b.id))
+        .map(s => [s.a0, s.a1]);
+      for (const [p, q] of subtract(e.a0, e.a1, cov))
+        segs.push({block:b.id, side:e.side, axis:e.axis, fixed:e.fixed, a0:p, a1:q, len:q - p});
+    }
+  }
+  return segs;
+}
+
+const CFC = {bed: '#c9d6df', nightstand: '#e8dccb', wardrobe: '#efe6d8', desk: '#e2cfb4', chair: '#cfc6b8', bookshelf: '#e2cfb4',
+  shower: '#e4edf2', toilet: '#ffffff', vanity: '#eef1f3', counter: '#e9e5de', stove: '#dcdcdc', ksink: '#e1e6ea',
+  fridge: '#dfe4e8', table: '#e2cfb4', cabinet: '#efe6d8', rug: '#d9cbb8', tvstand: '#e2cfb4', sofa: '#b7c4b0',
+  coffeetable: '#e8dccb', armchair: '#d6b99a', shoecab: '#efe6d8', plant: '#a9c39b', officechair: '#4a4f55', roundtable: '#e2cfb4'};
+
+/* 按房间类型在矩形块内放默认家具（思路同 planGen，放不下就跳过） */
+function furnishCustomRoom(fu, b){
+  const w = b.x1 - b.x0, h = b.y1 - b.y0, M = 130;
+  const cxm = (b.x0 + b.x1) / 2, cym = (b.y0 + b.y1) / 2;
+  const put = (type, name, cx, cy, fw, fd, rot, color) => {
+    const sw = (rot || 0) % 180 !== 0, ew = sw ? fd : fw, ed = sw ? fw : fd;
+    if (cx - ew / 2 >= b.x0 + 30 && cx + ew / 2 <= b.x1 - 30 && cy - ed / 2 >= b.y0 + 30 && cy + ed / 2 <= b.y1 - 30)
+      fu(type, name, cx, cy, fw, fd, rot || 0, color);
+  };
+  switch (b.type){
+    case 'bath': {
+      const ss = w >= 1850 ? 900 : 800, vw = w >= 1850 ? 800 : 700;
+      put('shower', '淋浴房', b.x0 + M + ss / 2, b.y0 + M + ss / 2, ss, ss);
+      put('vanity', '浴室柜', b.x1 - M - vw / 2, b.y0 + M + 250, vw, 500);
+      put('toilet', '马桶', b.x1 - M - 200, b.y0 + 1300, 400, 700);
+      break;
+    }
+    case 'master': case 'bedroom': {
+      const bedW = w >= 2100 ? 1800 : w >= 1600 ? 1500 : 1200;
+      put('bed', bedW === 1800 ? '双人床 1.8m' : bedW === 1500 ? '双人床 1.5m' : '单人床', cxm, b.y0 + M + 1000, bedW, 2000, 0,
+        bedW === 1800 ? '#c9d6df' : bedW === 1500 ? '#d8c7dc' : '#e8d5b5');
+      put('nightstand', '床头柜', cxm - bedW / 2 - 320, b.y0 + M + 250, 500, 500);
+      put('nightstand', '床头柜', cxm + bedW / 2 + 320, b.y0 + M + 250, 500, 500);
+      const ww = Math.min(2400, w - 300);
+      if (ww >= 1000) put('wardrobe', '衣柜', cxm, b.y1 - M - 300, ww, 600, 180);
+      break;
+    }
+    case 'study': {
+      put('desk', '书桌', cxm, b.y0 + M + 350, Math.min(1600, w - 300), 700, 0);
+      put('officechair', '办公椅', cxm, b.y0 + M + 1050, 600, 600, 180);
+      put('bookshelf', '大书架', b.x0 + M + 175, cym, Math.min(1600, h - 300), 350, 90);
+      break;
+    }
+    case 'living': {
+      if (w >= h){
+        const sw = Math.min(2400, w - 500);
+        put('tvstand', '电视柜', cxm, b.y0 + M + 200, Math.min(2400, w - 400), 400, 0);
+        put('rug', '地毯', cxm, cym + 100, Math.min(2400, w - 600), Math.min(1700, h - 1400), 0);
+        put('coffeetable', '茶几', cxm, cym + 100, 1100, 600, 0);
+        put('sofa', sw >= 2400 ? '三人沙发' : '双人沙发', cxm, b.y1 - M - 450, sw, 900, 180);
+        put('armchair', '单人沙发', b.x0 + M + 450, b.y1 - M - 450, 800, 800, 135);
+        put('plant', '绿植', b.x1 - M - 250, b.y0 + M + 250, 500, 500);
+      } else {
+        const sw = Math.min(2400, h - 500);
+        put('tvstand', '电视柜', b.x0 + M + 200, cym, Math.min(2400, h - 400), 400, 90);
+        put('rug', '地毯', cxm - 100, cym, Math.min(2400, h - 600), Math.min(1700, w - 1400), 90);
+        put('coffeetable', '茶几', cxm - 100, cym, 1100, 600, 90);
+        put('sofa', sw >= 2400 ? '三人沙发' : '双人沙发', b.x1 - M - 450, cym, sw, 900, 270);
+        put('armchair', '单人沙发', b.x1 - M - 450, b.y0 + M + 450, 800, 800, 225);
+        put('plant', '绿植', b.x0 + M + 250, b.y1 - M - 250, 500, 500);
+      }
+      break;
+    }
+    case 'dining': {
+      const big = w >= 2200 && h >= 2000, tw = big ? 1800 : 1400, td = big ? 900 : 800;
+      put('table', '餐桌', cxm, cym, tw, td, 0);
+      put('chair', '餐椅', cxm - 450, cym - td / 2 - 320, 450, 480, 180);
+      put('chair', '餐椅', cxm + 450, cym - td / 2 - 320, 450, 480, 180);
+      put('chair', '餐椅', cxm - 450, cym + td / 2 + 320, 450, 480, 0);
+      put('chair', '餐椅', cxm + 450, cym + td / 2 + 320, 450, 480, 0);
+      put('cabinet', '餐边柜', b.x0 + M + 200, cym, 400, Math.min(1600, h - 400), 90);
+      break;
+    }
+    case 'kitchen': {
+      if (h >= 1700) put('counter', '橱柜台面', b.x0 + M + 300, cym, h - 500, 600, 270);
+      if (h >= 1700) put('stove', '燃气灶', b.x0 + M + 300, b.y0 + 900, 750, 450, 270);
+      if (w >= 2500){
+        const len = w - 1700;
+        put('counter', '橱柜台面', b.x0 + 800 + len / 2, b.y1 - M - 300, len, 600, 180);
+        put('ksink', '水槽', b.x0 + 800 + len / 2, b.y1 - M - 300, 800, 450, 180);
+      }
+      put('fridge', '冰箱', b.x1 - M - 350, b.y1 - M - 350, 700, 700, 0);
+      break;
+    }
+    case 'balcony': {
+      if (w >= 2100){
+        put('armchair', '休闲椅', cxm - 520, cym, 750, 800, 90);
+        put('armchair', '休闲椅', cxm + 520, cym, 750, 800, 270);
+        put('roundtable', '茶桌', cxm, cym, 600, 600, 0);
+      }
+      put('plant', '绿植', b.x1 - M - 250, cym, 500, 500);
+      break;
+    }
+    case 'hall': {
+      if (w >= h && w >= 1500) put('shoecab', '鞋柜', b.x0 + 630, b.y0 + M + 175, 1000, 350, 0);
+      else if (h >= 1500) put('shoecab', '鞋柜', b.x0 + M + 175, b.y0 + 630, 1000, 350, 90);
+      break;
+    }
+    case 'storage': {
+      if (w >= 1200) put('cabinet', '储物柜', cxm, b.y0 + M + 200, Math.min(1600, w - 300), 400, 0);
+      break;
+    }
+  }
+}
+
+function blocksToPlan(blocksIn, openingsIn){
+  const openings = openingsIn || {};
+  const blocks = (blocksIn || []).map(b => ({
+    id: b.id, type: ROOM_TYPES[b.type] ? b.type : 'bedroom',
+    name: b.name || (ROOM_TYPES[b.type] || {}).name || '房间',
+    x: +b.x, y: +b.y, w: +b.w, h: +b.h,
+  }));
+  if (!blocks.length) return null;
+  const byId = Object.fromEntries(blocks.map(b => [b.id, b]));
+  const X0 = Math.min(...blocks.map(b => b.x)), Y0 = Math.min(...blocks.map(b => b.y));
+  const X1 = Math.max(...blocks.map(b => b.x + b.w)), Y1 = Math.max(...blocks.map(b => b.y + b.h));
+  const W = X1 - X0, H = Y1 - Y0, T = 240;
+  const sBlocks = blocks.map(b => ({...b, x: b.x - X0, y: b.y - Y0}));
+  const insideUnion = (px, py) => sBlocks.some(b => px > b.x && px < b.x + b.w && py > b.y && py < b.y + b.h);
+
+  const shared = sharedSegs(blocks);
+  const ext = exteriorSegs(blocks, shared);
+  const modeIn = s => openings[inKey(s)] || (((byId[s.a] || {}).type === 'balcony' || (byId[s.b] || {}).type === 'balcony') ? (s.len >= 1400 ? 'slide' : 'door') : 'door');
+  const modeEx = s => openings[exKey(s)] || 'win';
+  const longest = arr => arr.reduce((a, c) => c.len > a.len ? c : a, arr[0]);
+
+  /* 入户门：用户在外墙段设了 door 的取最长段；否则取最长的南/西外墙段 */
+  let entrySeg = null;
+  const userDoors = ext.filter(s => modeEx(s) === 'door');
+  if (userDoors.length) entrySeg = longest(userDoors);
+  else {
+    const cand = ext.filter(s => (s.side === 'S' || s.side === 'W') && modeEx(s) !== 'none');
+    if (cand.length) entrySeg = longest(cand);
+    else { const any = ext.filter(s => modeEx(s) !== 'none'); if (any.length) entrySeg = longest(any); }
+  }
+  /* 无门房间兜底：其最长外墙段（未被设为无）改作普通门，保证每间房至少一个开口 */
+  const fallback = new Set();
+  for (const b of blocks){
+    const hasDoor = shared.some(s => (s.a === b.id || s.b === b.id) && modeIn(s) !== 'none')
+      || ext.some(s => s.block === b.id && (s === entrySeg || modeEx(s) === 'door'));
+    if (hasDoor) continue;
+    const mine = ext.filter(s => s.block === b.id && modeEx(s) !== 'none' && s !== entrySeg);
+    if (mine.length) fallback.add(longest(mine));
+  }
+  const isDoorSeg = s => s === entrySeg || modeEx(s) === 'door' || fallback.has(s);
+
+  const walls = [], winsRaw = [], doors = [], slides = [];
+  const holeC = (c, gw) => [Math.round(c - gw / 2), Math.round(c + gw / 2)];
+
+  /* ---- 内墙：同线段合并为连续 run，按段开洞（门/推拉/实墙） ---- */
+  const inGroups = {};
+  for (const s of shared){ const k = s.axis + '|' + s.fixed; (inGroups[k] = inGroups[k] || []).push(s); }
+  for (const k of Object.keys(inGroups)){
+    const segs = inGroups[k].slice().sort((a, b) => a.a0 - b.a0);
+    const runs = [[segs[0]]];
+    for (let i = 1; i < segs.length; i++){
+      const run = runs[runs.length - 1];
+      if (segs[i].a0 <= run[run.length - 1].a1) run.push(segs[i]); else runs.push([segs[i]]);
+    }
+    for (const r of runs){
+      const axis = r[0].axis;
+      const f = axis === 'v' ? r[0].fixed - X0 : r[0].fixed - Y0;
+      const start = axis === 'v' ? r[0].a0 - Y0 : r[0].a0 - X0;
+      const end = axis === 'v' ? r[r.length - 1].a1 - Y0 : r[r.length - 1].a1 - X0;
+      const gaps = [];
+      for (const s of r){
+        const m = modeIn(s); if (m === 'none') continue;
+        const a0 = axis === 'v' ? s.a0 - Y0 : s.a0 - X0, a1 = axis === 'v' ? s.a1 - Y0 : s.a1 - X0;
+        const c = (a0 + a1) / 2;
+        if (m === 'slide'){
+          const gw = s.len >= 1400 ? Math.min(2400, Math.max(1200, Math.round(s.len * 0.7 / 10) * 10)) : s.len;
+          const [g0, g1] = holeC(c, gw); gaps.push({g0, g1, slide: gw >= 1000, seg: s});
+        } else {
+          const gw = Math.min(800, s.len);
+          const [g0, g1] = holeC(c, gw); gaps.push({g0, g1, leaf: gw >= 700, seg: s});
+        }
+      }
+      let cur = start;
+      const spans = [];
+      for (const g of gaps.slice().sort((a, b) => a.g0 - b.g0)){ if (g.g0 > cur) spans.push([cur, g.g0]); cur = Math.max(cur, g.g1); }
+      if (cur < end) spans.push([cur, end]);
+      for (const [p, q] of spans){ if (q - p < 30) continue; walls.push(axis === 'v' ? [f - 120, p, f + 120, q, 'n'] : [p, f - 120, q, f + 120, 'n']); }
+      for (const g of gaps){
+        const nm2 = ((byId[g.seg.b] || {}).name || '房间') + '门';
+        if (g.slide) slides.push(axis === 'v' ? {rect: [f - 120, g.g0, f + 120, g.g1], v: true} : {rect: [g.g0, f - 120, g.g1, f + 120], v: false});
+        else if (g.leaf){
+          if (axis === 'v') doors.push({name: nm2, rect: [f - 120, g.g0, f + 120, g.g1], h: [f - 120, g.g1], c: [0, -1], o: [-1, 0], len: g.g1 - g.g0});
+          else doors.push({name: nm2, rect: [g.g0, f - 120, g.g1, f + 120], h: [g.g1, f - 120], c: [-1, 0], o: [0, -1], len: g.g1 - g.g0});
+        }
+      }
+    }
+  }
+
+  /* ---- 外墙：同线同侧段合并为连续 run，开窗/门洞，水平 run 在凸角处延长 240 补角 ---- */
+  const exGroups = {};
+  for (const s of ext){ const k = s.axis + '|' + s.fixed + '|' + s.side; (exGroups[k] = exGroups[k] || []).push(s); }
+  for (const k of Object.keys(exGroups)){
+    const segs = exGroups[k].slice().sort((a, b) => a.a0 - b.a0);
+    const runs = [[segs[0]]];
+    for (let i = 1; i < segs.length; i++){
+      const run = runs[runs.length - 1];
+      if (segs[i].a0 <= run[run.length - 1].a1) run.push(segs[i]); else runs.push([segs[i]]);
+    }
+    for (const r of runs){
+      const s0 = r[0], axis = s0.axis, side = s0.side;
+      const f = axis === 'h' ? s0.fixed - Y0 : s0.fixed - X0;
+      let start = axis === 'h' ? r[0].a0 - X0 : r[0].a0 - Y0;
+      let end = axis === 'h' ? r[r.length - 1].a1 - X0 : r[r.length - 1].a1 - Y0;
+      if (axis === 'h'){
+        const out = side === 'N' ? -1 : 1;
+        if (!insideUnion(start - 120, f + out * 120)) start -= T;
+        if (!insideUnion(end + 120, f + out * 120)) end += T;
+      }
+      const band = axis === 'h' ? (side === 'N' ? [f - T, f] : [f, f + T]) : (side === 'W' ? [f - T, f] : [f, f + T]);
+      const holes = [];
+      for (const s of r){
+        const a0 = axis === 'h' ? s.a0 - X0 : s.a0 - Y0, a1 = axis === 'h' ? s.a1 - X0 : s.a1 - Y0;
+        const c = (a0 + a1) / 2;
+        if (isDoorSeg(s)){ const [g0, g1] = holeC(c, Math.min(900, s.len)); holes.push({g0, g1, door: s}); }
+        else if (modeEx(s) === 'win'){ const [g0, g1] = holeC(c, Math.min(1500, s.len)); holes.push({g0, g1, win: s}); }
+      }
+      let cur = start;
+      const spans = [];
+      for (const hle of holes.slice().sort((a, b) => a.g0 - b.g0)){ if (hle.g0 > cur) spans.push([cur, hle.g0]); cur = Math.max(cur, hle.g1); }
+      if (cur < end) spans.push([cur, end]);
+      for (const [p, q] of spans){
+        if (q - p < 30) continue;
+        const type = ((axis === 'h' && (f === 0 || f === H) && (p <= 0 || q >= W)) || (axis === 'v' && (f === 0 || f === W) && (p <= 0 || q >= H))) ? 'b' : 'e';
+        walls.push(axis === 'h' ? [p, band[0], q, band[1], type] : [band[0], p, band[1], q, type]);
+      }
+      for (const hle of holes){
+        if (hle.win){
+          winsRaw.push({rect: axis === 'h' ? [hle.g0, band[0], hle.g1, band[1]] : [band[0], hle.g0, band[1], hle.g1], type: (byId[hle.win.block] || {}).type});
+        } else if (hle.door){
+          const s = hle.door, nm2 = s === entrySeg ? '入户门' : ((byId[s.block] || {}).name || '房间') + '门';
+          const ent = s === entrySeg ? {entry: true} : {};
+          if (axis === 'h' && side === 'S') doors.push({name: nm2, rect: [hle.g0, f, hle.g1, f + T], h: [hle.g0, f], c: [1, 0], o: [0, -1], len: hle.g1 - hle.g0, ...ent});
+          else if (axis === 'h') doors.push({name: nm2, rect: [hle.g0, f - T, hle.g1, f], h: [hle.g1, f], c: [-1, 0], o: [0, 1], len: hle.g1 - hle.g0, ...ent});
+          else if (side === 'W') doors.push({name: nm2, rect: [f - T, hle.g0, f, hle.g1], h: [f, hle.g1], c: [0, -1], o: [1, 0], len: hle.g1 - hle.g0, ...ent});
+          else doors.push({name: nm2, rect: [f, hle.g0, f + T, hle.g1], h: [f, hle.g0], c: [0, 1], o: [-1, 0], len: hle.g1 - hle.g0, ...ent});
+        }
+      }
+    }
+  }
+
+  const rooms = blocks.map(b => {
+    const sx = b.x - X0, sy = b.y - Y0;
+    return {id: b.id, name: b.name, poly: [[sx, sy], [sx + b.w, sy], [sx + b.w, sy + b.h], [sx, sy + b.h]],
+      mat: ROOM_TYPES[b.type].mat, at: [Math.round(sx + b.w / 2), Math.round(sy + b.h / 2)]};
+  });
+  /* 窗序：卫浴窗在前（3D 高窗台），阳台/客厅窗在后（低窗台），与 3D 窗台高度启发式对齐 */
+  const wOrd = t => t === 'bath' ? 0 : (t === 'balcony' || t === 'living') ? 2 : 1;
+  winsRaw.sort((a, b) => wOrd(a.type) - wOrd(b.type));
+  const wins = winsRaw.map(w2 => w2.rect);
+
+  const furniture = [];
+  const fu = (type, name, cx, cy, w, d, rot, color) => furniture.push({type, name, cx: Math.round(cx), cy: Math.round(cy), w, d, rot: rot || 0, color: color || CFC[type] || '#eeeeee'});
+  for (const b of blocks) furnishCustomRoom(fu, {type: b.type, x0: b.x - X0, y0: b.y - Y0, x1: b.x + b.w - X0, y1: b.y + b.h - Y0});
+
+  const xs = [...new Set(blocks.flatMap(b => [b.x - X0, b.x + b.w - X0]))].sort((a, b) => a - b);
+  const ys = [...new Set(blocks.flatMap(b => [b.y - Y0, b.y + b.h - Y0]))].sort((a, b) => a - b);
+  const diffs = a => a.slice(1).map((v, i) => v - a[i]);
+  return {W, H, rooms, walls, wins, doors, slides, furniture,
+    dims: {top: diffs(xs), bottom: diffs(xs), left: diffs(ys), W, H},
+    blocks: blocksIn, openings, custom: true, layoutName: '自定义户型', layoutNameEn: 'Custom Plan'};
+}
+
+/* 生成户型的房间 → 编辑器块（矩形直接用；非矩形取最大内接矩形） */
+function planRoomsToBlocks(rooms){
+  const typeOf = r => r.id === 'master' ? 'master' : (r.id === 'mbath' || r.id === 'bath') ? 'bath'
+    : r.id === 'kitchen' ? 'kitchen' : r.id === 'dining' ? 'dining' : r.id === 'living' ? 'living'
+    : r.id === 'balcony' ? 'balcony' : r.id === 'hall' ? 'hall' : 'bedroom';
+  const inPoly = (px, py, poly) => {
+    let ins = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++){
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) ins = !ins;
+    }
+    return ins;
+  };
+  return rooms.filter(r => r.counted !== false).map(r => {
+    const xs = [...new Set(r.poly.map(p => p[0]))].sort((a, b) => a - b);
+    const ys = [...new Set(r.poly.map(p => p[1]))].sort((a, b) => a - b);
+    let best = null;
+    for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++)
+      for (let k = 0; k < ys.length; k++) for (let l = k + 1; l < ys.length; l++){
+        const x0 = xs[i], x1 = xs[j], y0 = ys[k], y1 = ys[l];
+        if (!inPoly((x0 + x1) / 2, (y0 + y1) / 2, r.poly)) continue;
+        if (![[x0 + 1, y0 + 1], [x1 - 1, y0 + 1], [x0 + 1, y1 - 1], [x1 - 1, y1 - 1]].every(([px, py]) => inPoly(px, py, r.poly))) continue;
+        const a = (x1 - x0) * (y1 - y0);
+        if (!best || a > best.a) best = {a, x0, y0, x1, y1};
+      }
+    if (!best) return null;
+    return {id: 'imp_' + r.id, type: typeOf(r), name: r.name, x: best.x0, y: best.y0, w: best.x1 - best.x0, h: best.y1 - best.y0};
+  }).filter(Boolean);
+}
+/*__CUSTOM_END__*/
+
 const $ = s => document.querySelector(s);
 const svg = $('#plan');
 
@@ -1100,12 +1529,27 @@ function renderOpenings(){
     if (v){ const L = y1-y0, m = (x0+x1)/2; s += `<rect x="${m-45}" y="${y0}" width="40" height="${L*.55}" fill="#fff" ${DS}/><rect x="${m+5}" y="${y1-L*.55}" width="40" height="${L*.55}" fill="#fff" ${DS}/>`; }
     else { const L = x1-x0, m = (y0+y1)/2; s += `<rect x="${x0}" y="${m-45}" width="${L*.55}" height="40" fill="#fff" ${DS}/><rect x="${x1-L*.55}" y="${m+5}" width="${L*.55}" height="40" fill="#fff" ${DS}/>`; }
   });
-  // 入户标识：生成户型按入户门位置计算（西墙入户，箭头在门外指向门），样板户型用原图位置
+  // 入户标识：生成/自定义户型按入户门位置与朝向计算（箭头在门外指向门），样板户型用原图位置
   const ed = DOORS.find(d => d.entry);
-  if (GEN_PLAN && ed){
-    const cy = (ed.rect[1] + ed.rect[3]) / 2, sx = ed.rect[0] - 1230, ex = ed.rect[0] - 230;
-    s += `<path d="M${sx} ${cy}H${ex}M${ex-250} ${cy-155}L${ex} ${cy}L${ex-250} ${cy+155}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+  if ((GEN_PLAN || CUSTOM_PLAN) && ed){
+    const P = GEN_PLAN || CUSTOM_PLAN, [rx0, ry0, rx1, ry1] = ed.rect;
+    if (rx0 < 0){           // 西墙入户（生成户型恒为此式）
+      const cy = (ry0 + ry1) / 2, sx = rx0 - 1230, ex = rx0 - 230;
+      s += `<path d="M${sx} ${cy}H${ex}M${ex-250} ${cy-155}L${ex} ${cy}L${ex-250} ${cy+155}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="${sx+30}" y="${cy-155}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
+    } else if (ry0 >= P.H){ // 南墙入户
+      const cx = (rx0 + rx1) / 2, sy = P.H + 1470, ey = P.H + 470;
+      s += `<path d="M${cx} ${sy}V${ey}M${cx-155} ${ey+250}L${cx} ${ey}L${cx+155} ${ey+250}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        <text x="${cx+30}" y="${sy+60}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
+    } else if (ry1 <= 0){   // 北墙入户
+      const cx = (rx0 + rx1) / 2, sy = -1470, ey = -470;
+      s += `<path d="M${cx} ${sy}V${ey}M${cx-155} ${ey-250}L${cx} ${ey}L${cx+155} ${ey-250}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        <text x="${cx+30}" y="${sy-95}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
+    } else {                // 东墙入户
+      const cy = (ry0 + ry1) / 2, sx = P.W + 1470, ex = P.W + 470;
+      s += `<path d="M${sx} ${cy}H${ex}M${ex+250} ${cy-155}L${ex} ${cy}L${ex+250} ${cy+155}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        <text x="${sx-230}" y="${cy-155}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
+    }
   } else {
     s += `<path d="M3350 8755H4350M4150 8600L4400 8755L4150 8910" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="3380" y="8600" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
@@ -1208,7 +1652,9 @@ function renderAll(){
 
 function updateHeader(){
   const tot = ROOMS.filter(r => r.counted !== false).reduce((a,r) => a + area(r.poly), 0);
-  $('#subtitle').textContent = GEN_PLAN
+  $('#subtitle').textContent = CUSTOM_PLAN
+    ? tr(`套内使用面积约 ${fmt(tot)} m² · 尺寸单位 mm · 自定义户型 ${CUSTOM_PLAN.W} × ${CUSTOM_PLAN.H} mm`, `Net floor area ≈ ${fmt(tot)} m² · Units: mm · Custom plan ${CUSTOM_PLAN.W} × ${CUSTOM_PLAN.H} mm`)
+    : GEN_PLAN
     ? tr(`套内使用面积约 ${fmt(tot)} m² · 尺寸单位 mm · 生成户型 ${GEN_PLAN.W} × ${GEN_PLAN.H} mm`, `Net floor area ≈ ${fmt(tot)} m² · Units: mm · Generated plan ${GEN_PLAN.W} × ${GEN_PLAN.H} mm`)
     : tr(`套内使用面积约 ${fmt(tot)} m² · 尺寸单位 mm · 原图比例 1:60`, `Net floor area ≈ ${fmt(tot)} m² · Units: mm · Original scale 1:60`);
   $('#undo').disabled = !undoStack.length; $('#redo').disabled = !redoStack.length;
@@ -1533,6 +1979,7 @@ function endDrag(cancel){
 
 svg.addEventListener('pointerdown', e => {
   if (e.button === 1 || e.button === 2) return;
+  if (ED.on) return;   // 自定义编辑器接管画布
   closeDrawers(); $('details.menu').open = false;
   if (e.pointerType !== 'mouse'){
     touches.set(e.pointerId, {x:e.clientX, y:e.clientY});
@@ -1569,6 +2016,7 @@ svg.addEventListener('pointerdown', e => {
 });
 
 svg.addEventListener('pointermove', e => {
+  if (ED.on) return;   // 自定义编辑器接管画布
   if (touches.has(e.pointerId)) touches.set(e.pointerId, {x:e.clientX, y:e.clientY});
   if (pinch){
     if (touches.size < 2) return;
@@ -1614,6 +2062,7 @@ svg.addEventListener('pointermove', e => {
 });
 
 function onPointerEnd(e){
+  if (ED.on) return;   // 自定义编辑器接管画布
   touches.delete(e.pointerId);
   if (pinch){ if (touches.size < 2) pinch = null; return; }   // 双指结束后，剩下的手指不再触发操作
   endDrag(e.type === 'pointercancel');
@@ -1628,7 +2077,7 @@ svg.addEventListener('wheel', e => {
   const r = svg.getBoundingClientRect();
   zoomAt(view.s*Math.exp(-e.deltaY*(e.ctrlKey ? .01 : .0015)), e.clientX-r.left, e.clientY-r.top);
 }, {passive:false});
-svg.addEventListener('dblclick', e => { if (ui.tool==='select' && e.target.closest('[data-fid]')) rotateSel(90); });
+svg.addEventListener('dblclick', e => { if (ED.on) return; if (ui.tool==='select' && e.target.closest('[data-fid]')) rotateSel(90); });
 svg.addEventListener('contextmenu', e => { if (ui.tool==='measure'){ e.preventDefault(); ui.mA = null; renderMeasure(); } });
 
 
@@ -1636,6 +2085,7 @@ svg.addEventListener('contextmenu', e => { if (ui.tool==='measure'){ e.preventDe
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   if (window.View3D?.walking()) return;
+  if (ED.on) return;   // 自定义编辑器接管键盘
   const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
   if (mod && k === 'z'){ e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && k === 'y'){ e.preventDefault(); redo(); return; }
@@ -1683,7 +2133,7 @@ let libDrag = null;
 function dropPoint(x, y){
   const r = $('#stage').getBoundingClientRect();
   if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
-  if (document.elementFromPoint(x, y)?.closest('aside.open,#fab,#walkOverlay,#joy,#walkExit')) return null;
+  if (document.elementFromPoint(x, y)?.closest('aside.open,#fab,#walkOverlay,#joy,#walkExit,#editPanel')) return null;
   if (is3D()) return window.View3D?.groundAt(x, y) || null;
   const p = toMM({clientX:x, clientY:y}); return {x:p.x, y:p.y, s:view.s};
 }
@@ -1838,6 +2288,7 @@ function setLang(l){
   LANG = l; try { localStorage.setItem(LANG_KEY, l); } catch(e) {}
   applyStaticLang(); syncFullscreen(); syncModeHint(); syncPaneBtns();
   buildLib(); renderOpenings(); renderAll();
+  if (ED.on){ edFillTypes(); renderEdit(); }
   $('#tip').textContent = TIPS()[viewMode];
   window.View3D?.relang();
 }
@@ -1857,6 +2308,10 @@ if (GEN_PLAN){
   const b = document.querySelector('.brand b');
   if (b){ const zh = GEN_PLAN.layoutName + ' · 装修设计'; b.textContent = tr(zh, GEN_PLAN.layoutNameEn + ' · Interior Design'); b.dataset.zh = zh; b.dataset.en = GEN_PLAN.layoutNameEn + ' · Interior Design'; }
 }
+if (CUSTOM_PLAN){
+  const b = document.querySelector('.brand b');
+  if (b){ const zh = '自定义户型 · 装修设计'; b.textContent = tr(zh, 'Custom Plan · Interior Design'); b.dataset.zh = zh; b.dataset.en = 'Custom Plan · Interior Design'; }
+}
 const genMask = $('#genMask');
 function openGen(){
   if (GEN_PLAN){
@@ -1865,7 +2320,7 @@ function openGen(){
     $('#genL').value = (GEN_PLAN.W / 1000).toFixed(1);
     $('#genW').value = (GEN_PLAN.H / 1000).toFixed(1);
     $('#genRestore').hidden = false;
-  } else $('#genRestore').hidden = true;
+  } else $('#genRestore').hidden = !CUSTOM_PLAN;
   genMask.hidden = false;
 }
 function closeGen(){ genMask.hidden = true; }
@@ -1878,7 +2333,7 @@ function armConfirm(btn, armedLabel, fn){
   if (btn.dataset.armed) { delete btn.dataset.armed; clearTimeout(btn._armT); fn(); return; }
   const orig = btn.textContent;
   btn.dataset.armed = '1'; btn.textContent = armedLabel;
-  btn._armT = setTimeout(() => { delete btn.dataset.armed; btn.textContent = orig; }, 4000);
+  btn._armT = setTimeout(() => { delete btn.dataset.armed; btn.textContent = orig; }, 9000);
 }
 $('#genGo').onclick = () => {
   const area = parseFloat($('#genArea').value);
@@ -1887,13 +2342,343 @@ $('#genGo').onclick = () => {
   armConfirm($('#genGo'), tr('确定替换并生成？', 'Replace & generate?'), () => {
     const plan = planGen({area, ...GEN_LAYOUTS[li], layoutIndex: li,
       length: L >= 4 && L <= 40 ? L : null, width: Wd >= 4 && Wd <= 40 ? Wd : null});
-    try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.removeItem(STORE); } catch(e) {}
+    try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.setItem(ACTIVE_KEY, 'gen'); localStorage.removeItem(STORE); } catch(e) {}
     location.reload();
   });
 };
 $('#genRestore').onclick = () => {
   armConfirm($('#genRestore'), tr('确定恢复样板？', 'Restore sample?'), () => {
-    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(STORE); } catch(e) {}
+    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(CUSTOM_KEY); localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(STORE); } catch(e) {}
+    location.reload();
+  });
+};
+
+/* ======================= 自定义户型编辑器（MORE9 二期） =======================
+ * 「搭积木」式编辑：房间 = 矩形块，在 2D 画布上拖动/拉伸拼接（吸附 100mm 网格 +
+ * 相邻块边对齐吸附，块间不许重叠）；门窗模式点墙段切换开洞。点「生成户型」后
+ * 经 blocksToPlan 换算成几何全局量同构的数据，写入 huxing-custom-v1 并重载，
+ * 之后 2D/3D/拆墙/造价/漫游等全部原有功能都在自定义户型上工作。 */
+var ED = {on: false, mode: 'blocks', blocks: [], openings: {}, sel: null, drag: null, seq: 0, bad: false, palKey: ''};
+const ED_TYPES = Object.keys(ROOM_TYPES);
+const snap100 = v => Math.round(v / 100) * 100;
+const edBlock = id => ED.blocks.find(b => b.id === id);
+function edOverlap(id, x, y, w, h){
+  return ED.blocks.some(o => o.id !== id && x < o.x + o.w && x + w > o.x && y < o.y + o.h && y + h > o.y);
+}
+function edSegs(){ const shared = sharedSegs(ED.blocks); return {shared, ext: exteriorSegs(ED.blocks, shared)}; }
+/* 与 blocksToPlan 同口径算出当前入户段的 key（仅用于编辑器标注） */
+function edEntryKey(){
+  const {ext} = edSegs();
+  const modeEx = s => ED.openings[exKey(s)] || 'win';
+  const longest = arr => arr.reduce((a, c) => c.len > a.len ? c : a, arr[0]);
+  const userDoors = ext.filter(s => modeEx(s) === 'door');
+  if (userDoors.length) return exKey(longest(userDoors));
+  const cand = ext.filter(s => (s.side === 'S' || s.side === 'W') && modeEx(s) !== 'none');
+  if (cand.length) return exKey(longest(cand));
+  const any = ext.filter(s => modeEx(s) !== 'none');
+  return any.length ? exKey(longest(any)) : null;
+}
+function ensureEdPattern(){
+  if (document.getElementById('edgrid')) return;
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'pattern');
+  p.setAttribute('id', 'edgrid'); p.setAttribute('patternUnits', 'userSpaceOnUse');
+  p.setAttribute('width', '500'); p.setAttribute('height', '500');
+  p.innerHTML = '<path d="M100 0V500M200 0V500M300 0V500M400 0V500M0 100H500M0 200H500M0 300H500M0 400H500" stroke="#e7e0d0" stroke-width="5"/><path d="M0 0H500M0 0V500" stroke="#d5cbb6" stroke-width="9"/>';
+  $('#defs').appendChild(p);
+}
+function fitEditView(){
+  if (!ED.blocks.length || !svg.clientWidth) return;
+  const x0 = Math.min(...ED.blocks.map(b => b.x)) - 1400, y0 = Math.min(...ED.blocks.map(b => b.y)) - 1400;
+  const x1 = Math.max(...ED.blocks.map(b => b.x + b.w)) + 1400, y1 = Math.max(...ED.blocks.map(b => b.y + b.h)) + 1400;
+  view.s = Math.min(svg.clientWidth / (x1 - x0), svg.clientHeight / (y1 - y0));
+  view.x0 = x0 - (svg.clientWidth / view.s - (x1 - x0)) / 2;
+  view.y0 = y0 - (svg.clientHeight / view.s - (y1 - y0)) / 2;
+  applyView();
+}
+function selectBlock(id){ ED.sel = id; renderEdProps(); }
+function renderEdProps(){
+  const b = edBlock(ED.sel);
+  $('#edProps').hidden = !b;
+  if (!b) return;
+  const sel = $('#edType');
+  if (document.activeElement !== sel) sel.value = b.type;
+  const nmIn = $('#edName');
+  if (document.activeElement !== nmIn) nmIn.value = b.name;
+  $('#edSize').textContent = `${tr('宽', 'W')} ${(b.w / 1000).toFixed(2)} m × ${tr('深', 'D')} ${(b.h / 1000).toFixed(2)} m · ${(b.w * b.h / 1e6).toFixed(1)} m²`;
+}
+function edFillTypes(){
+  $('#edType').innerHTML = ED_TYPES.map(t => `<option value="${t}">${esc(nm(ROOM_TYPES[t].name))}</option>`).join('');
+}
+function renderEdPanel(){
+  const pal = $('#edPalette'), key = ED.mode + '|' + LANG;
+  if (ED.palKey !== key){
+    ED.palKey = key;
+    if (ED.mode === 'blocks'){
+      pal.innerHTML = ED_TYPES.map(t => `<button class="btn ed-type" data-add="${t}"><i style="background:${ROOM_TYPES[t].color}"></i>${esc(nm(ROOM_TYPES[t].name))}</button>`).join('')
+        + `<span class="muted ed-note">${tr('点类型加一块 · 拖动移动 · 拖边角改尺寸 · 自动吸附对齐 · 重叠会被阻止', 'Tap a type to add a block · drag to move · drag edges/corners to resize · snaps to grid & neighbours · overlaps are blocked')}</span>`;
+      pal.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => addBlock(btn.dataset.add));
+    } else {
+      pal.innerHTML = `<span class="muted ed-note">${tr('点外墙段循环切换：窗 → 门 → 无；点内墙段：门 → 推拉门 → 无。把某段外墙设为「门」，它就是入户门（默认自动放在最长的南/西外墙段）。★ 标记当前入户门。', 'Tap an exterior segment to cycle window → door → none; an interior segment cycles door → sliding → none. Setting an exterior segment to "door" makes it the entry (by default the entry is auto-placed on the longest south/west exterior segment). ★ marks the entry.')}</span>`;
+    }
+  }
+  renderEdProps();
+}
+function renderEdit(){
+  if (!ED.on) return;
+  ensureEdPattern();
+  const B = ED.blocks;
+  const bx0 = B.length ? Math.min(...B.map(b => b.x)) : -1000, by0 = B.length ? Math.min(...B.map(b => b.y)) : -1000;
+  const bx1 = B.length ? Math.max(...B.map(b => b.x + b.w)) : 11000, by1 = B.length ? Math.max(...B.map(b => b.y + b.h)) : 9000;
+  let s = `<rect x="${bx0 - 12000}" y="${by0 - 12000}" width="${bx1 - bx0 + 24000}" height="${by1 - by0 + 24000}" fill="url(#edgrid)"/>`;
+  const halo = 'stroke="#fbf9f4" stroke-width="45" paint-order="stroke" stroke-linejoin="round"';
+  if (ED.mode === 'blocks'){
+    for (const b of B){
+      const t = ROOM_TYPES[b.type], sel = ED.sel === b.id, bad = sel && ED.bad;
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      s += `<g data-block="${b.id}">
+        <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${t.color}" fill-opacity="${sel ? .95 : .75}" stroke="${bad ? '#c0392b' : sel ? '#b5653a' : '#3d3a34'}" stroke-width="${sel ? 2 : 1}" ${sel ? 'stroke-dasharray="10 6"' : ''} vector-effect="non-scaling-stroke"/>
+        <text x="${cx}" y="${cy - 30}" font-size="230" font-weight="600" text-anchor="middle" fill="#2b2824" ${halo} pointer-events="none">${esc(nm(b.name))}</text>
+        <text x="${cx}" y="${cy + 200}" font-size="170" text-anchor="middle" fill="#7d7366" ${halo} pointer-events="none">${(b.w / 1000).toFixed(1)} × ${(b.h / 1000).toFixed(1)} m</text>
+      </g>`;
+      if (sel){
+        const hs = Math.min(420, Math.max(60, 11 / (view.s || .06)));
+        const pts = [[b.x, b.y, 'nw'], [cx, b.y, 'n'], [b.x + b.w, b.y, 'ne'], [b.x + b.w, cy, 'e'],
+                     [b.x + b.w, b.y + b.h, 'se'], [cx, b.y + b.h, 's'], [b.x, b.y + b.h, 'sw'], [b.x, cy, 'w']];
+        for (const [hx, hy, cur] of pts)
+          s += `<rect data-handle="${cur}" x="${hx - hs / 2}" y="${hy - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#b5653a" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+      }
+    }
+  } else {
+    for (const b of B){
+      const t = ROOM_TYPES[b.type];
+      s += `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${t.color}" fill-opacity=".35" stroke="#3d3a34" stroke-width="1" vector-effect="non-scaling-stroke"/>
+        <text x="${b.x + b.w / 2}" y="${b.y + b.h / 2 + 80}" font-size="200" text-anchor="middle" fill="#2b2824" ${halo} pointer-events="none">${esc(nm(b.name))}</text>`;
+    }
+    const {shared, ext} = edSegs(), ek = edEntryKey();
+    const colFor = m => m === 'win' ? '#4f7394' : m === 'door' ? '#b5653a' : m === 'slide' ? '#2f5d62' : '#b9b0a0';
+    const line = (sg, m, key, kind) => {
+      const [x1, y1, x2, y2] = sg.axis === 'h' ? [sg.a0, sg.fixed, sg.a1, sg.fixed] : [sg.fixed, sg.a0, sg.fixed, sg.a1];
+      return `<line data-seg="${key}" data-kind="${kind}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="rgba(0,0,0,0)" stroke-width="360" pointer-events="stroke"/>
+        <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${colFor(m)}" stroke-width="110" stroke-linecap="round" ${m === 'none' ? 'stroke-dasharray="180 140"' : ''} pointer-events="none"/>`;
+    };
+    for (const sg of ext){
+      const key = exKey(sg), m = ED.openings[key] || 'win';
+      s += line(sg, m, key, 'ex');
+      if (key === ek){
+        const mx = sg.axis === 'h' ? (sg.a0 + sg.a1) / 2 : sg.fixed, my = sg.axis === 'h' ? sg.fixed : (sg.a0 + sg.a1) / 2;
+        const off = {N: [0, -560], S: [0, 760], W: [-700, 70], E: [700, 70]}[sg.side];
+        s += `<text x="${mx + off[0]}" y="${my + off[1]}" font-size="210" font-weight="600" text-anchor="middle" fill="#b5653a" ${halo} pointer-events="none">★ ${tr('入户', 'Entry')}</text>`;
+      }
+    }
+    for (const sg of shared){
+      const key = inKey(sg);
+      const bal = (edBlock(sg.a) || {}).type === 'balcony' || (edBlock(sg.b) || {}).type === 'balcony';
+      const m = ED.openings[key] || (bal ? (sg.len >= 1400 ? 'slide' : 'door') : 'door');
+      s += line(sg, m, key, 'in');
+    }
+  }
+  $('#gEdit').innerHTML = s;
+  renderEdPanel();
+}
+function addBlock(type){
+  const t = ROOM_TYPES[type];
+  const same = ED.blocks.filter(b => b.type === type).length;
+  const name = same ? t.name + (same + 1) : t.name;
+  const X0 = ED.blocks.length ? Math.min(...ED.blocks.map(b => b.x)) : 0;
+  const Y0 = ED.blocks.length ? Math.min(...ED.blocks.map(b => b.y)) : 0;
+  let px = X0, py = Y0 + 14000, found = false;
+  outer: for (let gy = Y0 - 2000; gy < Y0 + 16000; gy += 500)
+    for (let gx = X0 - 2000; gx < X0 + 22000; gx += 500)
+      if (!edOverlap(null, gx, gy, t.w, t.h)){ px = gx; py = gy; found = true; break outer; }
+  const b = {id: 'b' + (++ED.seq) + Date.now().toString(36), type, name, x: px, y: py, w: t.w, h: t.h};
+  ED.blocks.push(b);
+  selectBlock(b.id);
+  renderEdit();
+  const vx1 = view.x0 + svg.clientWidth / view.s, vy1 = view.y0 + svg.clientHeight / view.s;
+  if (svg.clientWidth && (b.x < view.x0 || b.y < view.y0 || b.x + b.w > vx1 || b.y + b.h > vy1)) fitEditView();
+}
+function cycleSeg(key, kind){
+  const {shared, ext} = edSegs();
+  if (kind === 'ex'){
+    if (!ext.some(sg => exKey(sg) === key)) return;
+    const cur = ED.openings[key] || 'win';
+    ED.openings[key] = {win: 'door', door: 'none', none: 'win'}[cur];
+    toast(tr({win: '这段外墙：窗', door: '这段外墙：门（入户门取最长的一段）', none: '这段外墙：不开洞'}[ED.openings[key]],
+             {win: 'Exterior segment: window', door: 'Exterior segment: door (longest door segment becomes the entry)', none: 'Exterior segment: no opening'}[ED.openings[key]]));
+  } else {
+    const sg = shared.find(x => inKey(x) === key);
+    if (!sg) return;
+    const bal = (edBlock(sg.a) || {}).type === 'balcony' || (edBlock(sg.b) || {}).type === 'balcony';
+    const cur = ED.openings[key] || (bal ? (sg.len >= 1400 ? 'slide' : 'door') : 'door');
+    const order = ['door', 'slide', 'none'];
+    ED.openings[key] = order[(order.indexOf(cur) + 1) % 3];
+    toast(tr({door: '这段内墙：门', slide: '这段内墙：推拉门', none: '这段内墙：实墙不开洞'}[ED.openings[key]],
+             {door: 'Interior segment: door', slide: 'Interior segment: sliding door', none: 'Interior segment: solid wall'}[ED.openings[key]]));
+  }
+  renderEdit();
+}
+/* 移动时的边对齐吸附：块的左右/上下边吸到其他块的同轴边（130mm 内） */
+function edAlign(b, nx, ny){
+  // x、y 分别取最近的吸附边
+  let bx = 131, ax = 0, by = 131, ay = 0;
+  for (const o of ED.blocks){
+    if (o.id === b.id) continue;
+    for (const m of [nx, nx + b.w]) for (const t of [o.x, o.x + o.w]) if (Math.abs(m - t) < bx){ bx = Math.abs(m - t); ax = t - m; }
+    for (const m of [ny, ny + b.h]) for (const t of [o.y, o.y + o.h]) if (Math.abs(m - t) < by){ by = Math.abs(m - t); ay = t - m; }
+  }
+  return [nx + ax, ny + ay];
+}
+function edAlignEdge(b, axis, v){
+  let best = 131, out = v;
+  for (const o of ED.blocks){
+    if (o.id === b.id) continue;
+    const cands = axis === 'x' ? [o.x, o.x + o.w] : [o.y, o.y + o.h];
+    for (const t of cands) if (Math.abs(v - t) < best){ best = Math.abs(v - t); out = t; }
+  }
+  return out;
+}
+svg.addEventListener('pointerdown', e => {
+  if (!ED.on || e.button === 1 || e.button === 2) return;
+  if (e.pointerType !== 'mouse' && ED.drag) return;
+  const p = toMM(e), t = e.target;
+  ED.bad = false;
+  if (ED.mode === 'openings'){
+    const segEl = t.closest && t.closest('[data-seg]');
+    if (segEl){ cycleSeg(segEl.dataset.seg, segEl.dataset.kind); return; }
+    ED.drag = {kind: 'pan', sx: e.clientX, sy: e.clientY, x0: view.x0, y0: view.y0};
+  } else {
+    const hEl = t.closest && t.closest('[data-handle]');
+    const gEl = t.closest && t.closest('[data-block]');
+    if (hEl && ED.sel && edBlock(ED.sel)) ED.drag = {kind: 'resize', id: ED.sel, handle: hEl.dataset.handle, orig: {...edBlock(ED.sel)}};
+    else if (gEl && edBlock(gEl.dataset.block)){
+      const b = edBlock(gEl.dataset.block);
+      selectBlock(b.id); renderEdit();
+      ED.drag = {kind: 'move', id: b.id, dx: p.x - b.x, dy: p.y - b.y};
+    } else { selectBlock(null); renderEdit(); ED.drag = {kind: 'pan', sx: e.clientX, sy: e.clientY, x0: view.x0, y0: view.y0}; }
+  }
+  try { svg.setPointerCapture(e.pointerId); } catch(err) {}
+});
+svg.addEventListener('pointermove', e => {
+  if (!ED.on) return;
+  const p = toMM(e);
+  $('#cx').textContent = Math.round(p.x) + ' mm'; $('#cy').textContent = Math.round(p.y) + ' mm';
+  const d = ED.drag; if (!d) return;
+  if (d.kind === 'pan'){ view.x0 = d.x0 - (e.clientX - d.sx) / view.s; view.y0 = d.y0 - (e.clientY - d.sy) / view.s; applyView(); return; }
+  const b = edBlock(d.id); if (!b) return;
+  if (d.kind === 'move'){
+    let nx = snap100(p.x - d.dx), ny = snap100(p.y - d.dy);
+    [nx, ny] = edAlign(b, nx, ny);
+    if (!edOverlap(b.id, nx, ny, b.w, b.h)){ b.x = nx; b.y = ny; ED.bad = false; } else ED.bad = true;
+  } else if (d.kind === 'resize'){
+    const o = d.orig, hd = d.handle;
+    let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
+    if (hd.includes('e')) x1 = edAlignEdge(b, 'x', snap100(p.x));
+    if (hd.includes('s')) y1 = edAlignEdge(b, 'y', snap100(p.y));
+    if (hd.includes('w')) x0 = edAlignEdge(b, 'x', snap100(p.x));
+    if (hd.includes('n')) y0 = edAlignEdge(b, 'y', snap100(p.y));
+    if (x1 - x0 < 600){ if (hd.includes('e')) x1 = x0 + 600; else if (hd.includes('w')) x0 = x1 - 600; }
+    if (y1 - y0 < 600){ if (hd.includes('s')) y1 = y0 + 600; else if (hd.includes('n')) y0 = y1 - 600; }
+    if (!edOverlap(b.id, x0, y0, x1 - x0, y1 - y0)){ b.x = x0; b.y = y0; b.w = x1 - x0; b.h = y1 - y0; ED.bad = false; } else ED.bad = true;
+  }
+  renderEdit();
+});
+function edEndDrag(){
+  if (!ED.on) return;
+  if (ED.drag && ED.bad) toast(tr('与其他房间重叠了，已回退到上一个位置', 'Overlaps another room — kept the last valid position'));
+  ED.drag = null; ED.bad = false;
+  renderEdit();
+}
+svg.addEventListener('pointerup', edEndDrag);
+svg.addEventListener('pointercancel', edEndDrag);
+document.addEventListener('keydown', e => {
+  if (!ED.on || e.target.matches('input,select,textarea')) return;
+  if (e.key === 'Escape') exitEdit();
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && ED.sel){ ED.blocks = ED.blocks.filter(x => x.id !== ED.sel); ED.sel = null; renderEdit(); }
+});
+function enterEdit(){
+  closeGen(); select(null);
+  if (is3D()) setView('2d');
+  ED.blocks = []; ED.openings = {}; ED.sel = null; ED.mode = 'blocks'; ED.bad = false; ED.drag = null; ED.palKey = '';
+  if (CUSTOM_PLAN && Array.isArray(CUSTOM_PLAN.blocks) && CUSTOM_PLAN.blocks.length){
+    ED.blocks = CUSTOM_PLAN.blocks.map(b => ({...b}));
+    ED.openings = {...(CUSTOM_PLAN.openings || {})};
+    toast(tr('已载入上次的自定义户型积木，接着改就行', 'Loaded your saved custom blocks'));
+  } else if (GEN_PLAN){
+    ED.blocks = planRoomsToBlocks(GEN_PLAN.rooms);
+    toast(tr('已把生成户型转成积木，可直接改', 'The generated plan was converted to blocks'));
+  } else {
+    ED.blocks = [
+      {id: 's1', type: 'master', name: '主卧', x: 0, y: 0, w: 4000, h: 3300},
+      {id: 's2', type: 'bath', name: '卫生间', x: 4000, y: 0, w: 2200, h: 1800},
+      {id: 's3', type: 'kitchen', name: '厨房', x: 4000, y: 1800, w: 2200, h: 2600},
+      {id: 's4', type: 'living', name: '客厅', x: 0, y: 3300, w: 4000, h: 3500},
+      {id: 's5', type: 'balcony', name: '阳台', x: 4000, y: 4400, w: 2200, h: 1500},
+    ];
+  }
+  ED.on = true;
+  edFillTypes();
+  $('#editPanel').hidden = false;
+  $('#edRestore').hidden = !(GEN_PLAN || CUSTOM_PLAN);
+  document.querySelectorAll('#edModes .btn').forEach(x => x.classList.toggle('on', x.dataset.edmode === 'blocks'));
+  fitEditView();
+  renderEdit();
+}
+function exitEdit(){
+  ED.on = false; ED.drag = null;
+  $('#editPanel').hidden = true;
+  $('#gEdit').innerHTML = '';
+}
+$('#editOpen').onclick = enterEdit;
+$('#edExit').onclick = exitEdit;
+$('#edModes').addEventListener('click', e => {
+  const b = e.target.closest('[data-edmode]'); if (!b) return;
+  ED.mode = b.dataset.edmode;
+  document.querySelectorAll('#edModes .btn').forEach(x => x.classList.toggle('on', x === b));
+  renderEdit();
+});
+$('#edType').onchange = e => {
+  const b = edBlock(ED.sel); if (!b) return;
+  if (b.name === ROOM_TYPES[b.type].name) b.name = ROOM_TYPES[e.target.value].name;
+  b.type = e.target.value;
+  renderEdit();
+};
+$('#edName').onchange = e => {
+  const b = edBlock(ED.sel); if (!b) return;
+  b.name = e.target.value.trim() || b.name;
+  renderEdit();
+};
+$('#edDup').onclick = () => {
+  const b = edBlock(ED.sel); if (!b) return;
+  for (const [dx, dy] of [[300, 300], [600, 0], [0, 600], [-300, 300], [300, -300], [1200, 0], [0, 1200], [-1200, 0], [0, -1200]]){
+    if (!edOverlap(null, b.x + dx, b.y + dy, b.w, b.h)){
+      const n = {...b, id: 'b' + (++ED.seq) + Date.now().toString(36), x: b.x + dx, y: b.y + dy};
+      ED.blocks.push(n); selectBlock(n.id); renderEdit(); return;
+    }
+  }
+  toast(tr('附近没有空位放复制块', 'No free space nearby for the copy'));
+};
+$('#edDel').onclick = () => {
+  if (!ED.sel) return;
+  ED.blocks = ED.blocks.filter(x => x.id !== ED.sel);
+  ED.sel = null;
+  renderEdit();
+};
+$('#edApply').onclick = () => {
+  if (!ED.blocks.length) return toast(tr('还没有房间块，先加几块', 'Add some room blocks first'));
+  armConfirm($('#edApply'), tr('确定生成并替换？', 'Generate & replace?'), () => {
+    const {shared, ext} = edSegs();
+    const valid = new Set([...shared.map(inKey), ...ext.map(exKey)]);
+    const ops = {};
+    for (const k of Object.keys(ED.openings)) if (valid.has(k)) ops[k] = ED.openings[k];
+    const plan = blocksToPlan(ED.blocks, ops);
+    if (!plan) return toast(tr('生成失败，请调整布局后重试', 'Generation failed — adjust the layout and retry'));
+    try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(plan)); localStorage.setItem(ACTIVE_KEY, 'custom'); localStorage.removeItem(STORE); } catch(e) {}
+    location.reload();
+  });
+};
+$('#edRestore').onclick = () => {
+  armConfirm($('#edRestore'), tr('确定恢复样板？', 'Restore sample?'), () => {
+    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(CUSTOM_KEY); localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(STORE); } catch(e) {}
     location.reload();
   });
 };
