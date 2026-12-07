@@ -74,6 +74,7 @@ footer{grid-column:1/-1;display:flex;gap:18px;align-items:center;padding:0 14px;
   border-top:1px solid var(--line);color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 #tip{overflow:hidden;text-overflow:ellipsis}
 footer b{color:var(--ink);font-weight:500}
+#saveState{color:var(--muted);white-space:nowrap}
 #panel section{padding:12px 16px;border-bottom:1px solid var(--line)}
 #panel h3{margin:0 0 8px;font-size:13px}
 #panel h3 small{color:var(--muted);font-weight:400;margin-left:6px}
@@ -339,6 +340,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
     <span class="only2d">X <b id="cx">—</b></span><span class="only2d">Y <b id="cy">—</b></span>
     <span class="only2d"><span data-en="Scale">当前比例</span> <b id="ratio">—</b></span>
     <span id="hover" class="only2d"></span>
+    <span id="saveState"></span>
     <span id="credit" data-en="Extended from the open-source project wy51ai/floorplan-3d (MIT)">基于开源项目 wy51ai/floorplan-3d（MIT 协议）二次开发</span>
     <span class="spacer"></span>
     <span id="tip"></span>
@@ -404,6 +406,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
     <span class="spacer"></span>
     <button class="btn danger" id="edClear">清空重来</button>
     <button class="btn danger" id="edRestore" hidden>恢复样板</button>
+    <button class="btn" id="edUndo" disabled>撤销</button>
     <button class="btn" id="edExit">退出编辑</button>
     <button class="btn primary" id="edApply">✓ 生成户型</button>
   </div>
@@ -412,6 +415,8 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
   <div class="ed-row" id="edProps" hidden>
     <label>类型 <select id="edType"></select></label>
     <label>名称 <input id="edName" type="text"></label>
+    <label>宽 (mm) <input id="edW" type="number" min="600" step="10"></label>
+    <label>深 (mm) <input id="edD" type="number" min="600" step="10"></label>
     <span id="edSize" class="muted"></span>
     <button class="btn" id="edDup">复制</button>
     <button class="btn danger" id="edDel">删除</button>
@@ -427,8 +432,11 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
   #editPanel .ed-type i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;border:1px solid rgba(43,40,36,.35);vertical-align:-1px}
   #editPanel .ed-note{font-size:12px;line-height:1.6}
   #editPanel label{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)}
-  #editPanel select,#editPanel input[type=text]{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:13px}
+  #editPanel select,#editPanel input[type=text],#editPanel input[type=number]{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:13px}
   #editPanel input[type=text]{width:110px}
+  #editPanel input[type=number]{width:84px}
+  #editPanel .ed-legend{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);margin-right:10px}
+  #editPanel .ed-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid rgba(43,40,36,.35);vertical-align:-1px}
   #edSize{font-size:12px}
   /* 编辑模式：隐藏底层户型（墙/家具/标注等），只留干净画布 + 编辑层 */
   #plan.editing #gRooms,#plan.editing #gFurn,#plan.editing #gWalls,#plan.editing #gOpen,#plan.editing #gLabels,#plan.editing #gDims,#plan.editing #gMeasure,#plan.editing #gSel{display:none}
@@ -468,6 +476,7 @@ const NAMES_EN = {
 const nm = s => LANG === 'en' ? (NAMES_EN[s] ?? s) : LANG === 'zht' ? s2t(s) : s;
 // 静态文案：元素上写 data-en / data-en-title，中文原文首次切换时存进 dataset
 function applyStaticLang(){
+  paintSaveState();   // 保存状态指示随语言切换刷新文案
   document.documentElement.lang = {zh:'zh-CN', zht:'zh-TW', en:'en'}[LANG];
   document.title = tr('户型装修设计 · MORE9', 'Floor Plan Designer · MORE9');
   document.querySelectorAll('[data-en]').forEach(el => { el.dataset.zh ??= el.textContent; el.textContent = tr(el.dataset.zh, el.dataset.en); });
@@ -592,6 +601,7 @@ const LIB = [
     ['piano','立式钢琴',1500,600,'#1f1d1b'],['treadmill','跑步机',800,1800,'#3a3a3c'],['armchair','阅读椅',750,800,'#c9a98a']]},
 ];
 const typeColor = t => { for (const c of LIB) for (const i of c.items) if (i[0]===t) return i[4]; return '#eee'; };
+const LIB_TYPES = new Set(LIB.flatMap(c => c.items.map(i => i[0])));   // 合法家具类型集合（存档校验用）
 
 let _n = 1;
 const uid = () => 'f' + Date.now().toString(36) + (_n++);
@@ -636,22 +646,131 @@ function defaultState(){
 }
 
 const STORE = 'huxing-design-v1';
-function load(){
-  try { const s = JSON.parse(localStorage.getItem(STORE)); if (s && Array.isArray(s.furniture)) return fixState(s); } catch(e) {}
+let BOOT_WARN = null;   // 启动时发现存档损坏的提示（脚本初始化完成后统一 toast，避免半路打断）
+const isNum = v => typeof v === 'number' && isFinite(v);
+/* 家具逐项清洗：类型/数值不合规的丢弃，id 缺失或重复时重发，颜色/角度回退到安全值。
+ * 导入走 validateDesign 严格校验（整份拒绝、零变更）；启动恢复走这里的宽松清洗（能救则救）。 */
+function sanitizeFurnitureList(list){
+  if (!Array.isArray(list)) return [];
+  const out = [], seen = new Set();
+  for (const f of list){
+    if (!f || typeof f !== 'object') continue;
+    if (typeof f.type !== 'string' || !LIB_TYPES.has(f.type)) continue;
+    if (![f.cx, f.cy, f.w, f.d].every(isNum) || f.w <= 0 || f.d <= 0) continue;
+    let id = typeof f.id === 'string' && f.id ? f.id : uid();
+    if (seen.has(id)) id = uid();
+    seen.add(id);
+    out.push({id, type: f.type, name: typeof f.name === 'string' && f.name ? f.name : f.type,
+      cx: f.cx, cy: f.cy, w: f.w, d: f.d, rot: isNum(f.rot) ? ((Math.round(f.rot) % 360) + 360) % 360 : 0,
+      color: typeof f.color === 'string' && f.color.startsWith('#') ? f.color : typeColor(f.type)});
+  }
+  return out;
+}
+/* 设计存档（家具/材料/拆墙/测量）深清洗：坏字段逐项剔除或回退默认，永不抛错。
+ * 根本不可用（非对象、家具不是数组）时返回 null，调用方回退默认方案。 */
+function sanitizeDesign(s){
+  if (!s || typeof s !== 'object' || Array.isArray(s) || !Array.isArray(s.furniture)) return null;
+  const out = {furniture: sanitizeFurnitureList(s.furniture), rooms: defaultState().rooms, demolished: [], measures: []};
+  if (s.rooms && typeof s.rooms === 'object' && !Array.isArray(s.rooms)){
+    for (const [id, r] of Object.entries(s.rooms)){
+      if (!r || typeof r !== 'object') continue;
+      const base = out.rooms[id] || {name: id, mat: 'wood'};
+      out.rooms[id] = {name: typeof r.name === 'string' ? r.name : base.name, mat: MATS[r.mat] ? r.mat : base.mat};
+    }
+  }
+  if (Array.isArray(s.demolished))
+    out.demolished = s.demolished.filter(id => { const m = /^w(\d+)$/.exec(id); return m && +m[1] < WALLS.length; });
+  if (Array.isArray(s.measures))
+    out.measures = s.measures.filter(m => m && typeof m === 'object' && m.a && m.b && [m.a.x, m.a.y, m.b.x, m.b.y].every(isNum))
+      .map(m => ({a: {x: m.a.x, y: m.a.y}, b: {x: m.b.x, y: m.b.y}}));
+  return out;
+}
+/* 导入前的严格深校验：任一字段不合规返回原因（整份拒绝、状态零变更），全合规返回 null */
+function validateDesign(s){
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return tr('内容不是方案数据', 'Not plan data');
+  if (!Array.isArray(s.furniture)) return tr('缺少家具列表', 'Missing furniture list');
+  const seen = new Set();
+  for (const f of s.furniture){
+    if (!f || typeof f !== 'object') return tr('家具条目损坏', 'Corrupt furniture entry');
+    if (typeof f.type !== 'string' || !LIB_TYPES.has(f.type)) return tr('有无法识别的家具类型', 'Unknown furniture type');
+    if (![f.cx, f.cy, f.w, f.d].every(isNum) || f.w <= 0 || f.d <= 0 || f.w > 1e6 || f.d > 1e6 || Math.abs(f.cx) > 1e8 || Math.abs(f.cy) > 1e8)
+      return tr('家具尺寸或坐标超出范围', 'Furniture size or position out of range');
+    if (f.rot !== undefined && !isNum(f.rot)) return tr('家具角度损坏', 'Corrupt furniture rotation');
+    if (f.color !== undefined && typeof f.color !== 'string') return tr('家具颜色损坏', 'Corrupt furniture color');
+    if (typeof f.id !== 'string' || !f.id || seen.has(f.id)) return tr('家具标识缺失或重复', 'Missing or duplicate furniture id');
+    seen.add(f.id);
+  }
+  if (!s.rooms || typeof s.rooms !== 'object' || Array.isArray(s.rooms)) return tr('缺少房间信息', 'Missing room info');
+  for (const r of Object.values(s.rooms)){
+    if (!r || typeof r !== 'object') return tr('房间条目损坏', 'Corrupt room entry');
+    if (typeof r.name !== 'string') return tr('房间名称损坏', 'Corrupt room name');
+    if (!MATS[r.mat]) return tr('有无法识别的地面材料', 'Unknown floor material');
+  }
+  if (!Array.isArray(s.demolished)) return tr('拆墙记录损坏', 'Corrupt demolished list');
+  for (const id of s.demolished){ const m = /^w(\d+)$/.exec(id); if (!m || +m[1] >= WALLS.length) return tr('拆墙记录指向不存在的墙', 'Demolished entry points at a missing wall'); }
+  if (!Array.isArray(s.measures)) return tr('测量记录损坏', 'Corrupt measurements');
+  for (const m of s.measures)
+    if (!m || typeof m !== 'object' || !m.a || !m.b || ![m.a.x, m.a.y, m.b.x, m.b.y].every(isNum)) return tr('测量记录损坏', 'Corrupt measurements');
   return null;
 }
-function fixState(s){
-  const d = defaultState();
-  s.rooms = Object.assign(d.rooms, s.rooms || {});
-  s.demolished = s.demolished || []; s.measures = s.measures || [];
-  return s;
+function load(){
+  let raw = null;
+  try { raw = localStorage.getItem(STORE); } catch(e) {}
+  if (!raw) return null;
+  try { const clean = sanitizeDesign(JSON.parse(raw)); if (clean) return clean; } catch(e) {}
+  BOOT_WARN = tr('保存的设计数据已损坏，已恢复默认方案', 'Saved design data was corrupted — the default plan was restored');
+  return null;
 }
+function fixState(s){ return sanitizeDesign(s) || defaultState(); }
 
 const PX_MM = 25.4 / 96;                       // 1 CSS px = 0.2646 mm
 const COARSE = matchMedia('(pointer:coarse)').matches;   // iPad / 手机等触屏为主的设备
 const TAP = COARSE ? 9 : 4;                    // 手指按下后移动超过该像素才算拖动
 const narrow = () => matchMedia('(max-width:1100px)').matches;
 let BOUNDS = {x:-1850, y:-1750, w:15600, h:14100};
+
+/* 已存户型（生成/自定义）载荷清洗：缺失的 wins/doors/slides 默认空数组，结构损坏的
+ * 条目逐项剔除；房间/墙体被剔到空、或 rooms/walls/furniture 不是数组时整份判废（返回 null）。
+ * 注意：本函数在启动覆盖块里执行，只能用此时已初始化的常量（不可引用 ROOM_TYPES 等后置定义）。 */
+function sanitizePlan(g){
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+  if (!Array.isArray(g.rooms) || !Array.isArray(g.walls) || !Array.isArray(g.furniture)) return null;
+  const pt = p => Array.isArray(p) && p.length >= 2 && isNum(p[0]) && isNum(p[1]);
+  const rooms = [];
+  for (const r of g.rooms){
+    if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !r.id) continue;
+    if (!Array.isArray(r.poly) || r.poly.length < 3 || !r.poly.every(pt)) continue;
+    rooms.push({...r, name: typeof r.name === 'string' ? r.name : '房间', mat: MATS[r.mat] ? r.mat : 'wood', at: pt(r.at) ? r.at : [r.poly[0][0], r.poly[0][1]]});
+  }
+  if (!rooms.length) return null;
+  const WT = ['b', 'e', 'n', 'low'], walls = [];
+  for (const w of g.walls){
+    if (!Array.isArray(w) || w.length < 4 || ![w[0], w[1], w[2], w[3]].every(isNum)) continue;
+    walls.push([w[0], w[1], w[2], w[3], WT.includes(w[4]) ? w[4] : 'n']);
+  }
+  if (!walls.length) return null;
+  const rect4 = a => (Array.isArray(a) ? a : []).filter(r => Array.isArray(r) && r.length >= 4 && [r[0], r[1], r[2], r[3]].every(isNum)).map(r => [r[0], r[1], r[2], r[3]]);
+  const pair = a => Array.isArray(a) && a.length >= 2 && isNum(a[0]) && isNum(a[1]);
+  const doors = (Array.isArray(g.doors) ? g.doors : []).filter(d => d && typeof d === 'object'
+    && Array.isArray(d.rect) && d.rect.length >= 4 && d.rect.slice(0, 4).every(isNum) && pair(d.h) && pair(d.c) && pair(d.o) && isNum(d.len));
+  const slides = (Array.isArray(g.slides) ? g.slides : []).filter(d => d && typeof d === 'object'
+    && Array.isArray(d.rect) && d.rect.length >= 4 && d.rect.slice(0, 4).every(isNum));
+  const out = {...g, rooms, walls, wins: rect4(g.wins), doors, slides, furniture: sanitizeFurnitureList(g.furniture)};
+  if (Array.isArray(g.blocks))
+    out.blocks = g.blocks.filter(b => b && typeof b === 'object' && [b.x, b.y, b.w, b.h].every(isNum) && b.w > 0 && b.h > 0)
+      .map(b => ({...b, id: typeof b.id === 'string' && b.id ? b.id : 'b' + Math.random().toString(36).slice(2, 9),
+        type: typeof b.type === 'string' ? b.type : 'living', name: typeof b.name === 'string' ? b.name : '房间'}));
+  return out;
+}
+/* 户型指纹：房间矩形集合 + 墙数量的简单哈希。导出方案时写入、导入时比对——
+ * 拆墙记录按墙下标存储，跨户型套用必然错位，指纹不符必须先警告再导入。 */
+function planFingerprint(){
+  const rs = ROOMS.map(r => bbox(r.poly).map(v => Math.round(v)).join(',')).sort().join(';');
+  const str = rs + '|' + WALLS.length;
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return 'fp1-' + h.toString(36) + '-' + WALLS.length + 'w-' + ROOMS.length + 'r';
+}
 
 /* ============ 生成户型（MORE9 二次开发）：启动时载入已保存的生成户型 ============
  * 几何（WALLS/WINS/DOORS/SLIDES/ROOMS）在原版里是写死的样板户型；
@@ -662,33 +781,36 @@ let GEN_PLAN = null;    // 当前生效的生成户型数据（null = 原版样�
 let PLAN_DIMS = null;   // 生成户型的尺寸链数据 {top,bottom,left,W,H}
 try {
   const g = JSON.parse(localStorage.getItem(GEN_KEY));
-  if (g && Array.isArray(g.rooms) && Array.isArray(g.walls) && Array.isArray(g.furniture)) {
-    WALLS = g.walls; WINS = g.wins; DOORS = g.doors; SLIDES = g.slides; ROOMS = g.rooms;
-    LINTELS = []; GEN_PLAN = g; PLAN_DIMS = g.dims || null;
+  const pg = g && sanitizePlan(g);
+  if (pg) {
+    WALLS = pg.walls; WINS = pg.wins; DOORS = pg.doors; SLIDES = pg.slides; ROOMS = pg.rooms;
+    LINTELS = []; GEN_PLAN = pg; PLAN_DIMS = pg.dims || null;
     const xs = WALLS.flatMap(w => [w[0], w[2]]), ys = WALLS.flatMap(w => [w[1], w[3]]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     BOUNDS = {x:x0 - 1600, y:y0 - 1550, w:x1 - x0 + 3200, h:y1 - y0 + 3000};
-  }
-} catch(e) {}
+  } else if (g) BOOT_WARN = tr('保存的户型数据已损坏，已回退样板户型', 'Saved floor-plan data was corrupted — reverted to the sample plan');
+} catch(e) { BOOT_WARN = tr('保存的户型数据已损坏，已回退样板户型', 'Saved floor-plan data was corrupted — reverted to the sample plan'); }
 
 /* ============ 自定义户型（MORE9 二期）：启动时按 huxing-active 指针载入 ============
  * 指针 'custom' → 自定义户型优先于生成户型；无指针时保持一期行为（生成户型优先）；
  * 没有生成户型时，只要存有自定义户型就载入它。挂载方式与生成户型完全一致。 */
 const CUSTOM_KEY = 'huxing-custom-v1';
 const ACTIVE_KEY = 'huxing-active';
+const ED_DRAFT_KEY = 'huxing-edit-draft';   // 块编辑器未应用草稿（四期：退出/刷新不再丢改动）
 let CUSTOM_PLAN = null;   // 当前生效的自定义户型数据（null = 未生效）
 try {
   const c = JSON.parse(localStorage.getItem(CUSTOM_KEY));
   const activeP = localStorage.getItem(ACTIVE_KEY);
-  if (c && Array.isArray(c.rooms) && Array.isArray(c.walls) && Array.isArray(c.furniture)
-      && (activeP === 'custom' || !GEN_PLAN)) {
-    WALLS = c.walls; WINS = c.wins; DOORS = c.doors; SLIDES = c.slides; ROOMS = c.rooms;
-    LINTELS = []; GEN_PLAN = null; CUSTOM_PLAN = c; PLAN_DIMS = c.dims || null;
+  const pc = c && sanitizePlan(c);
+  if (pc && (activeP === 'custom' || !GEN_PLAN)) {
+    WALLS = pc.walls; WINS = pc.wins; DOORS = pc.doors; SLIDES = pc.slides; ROOMS = pc.rooms;
+    LINTELS = []; GEN_PLAN = null; CUSTOM_PLAN = pc; PLAN_DIMS = pc.dims || null;
     const xs = WALLS.flatMap(w => [w[0], w[2]]), ys = WALLS.flatMap(w => [w[1], w[3]]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     BOUNDS = {x:x0 - 1600, y:y0 - 1550, w:x1 - x0 + 3200, h:y1 - y0 + 3000};
-  }
-} catch(e) {}
+  } else if (c && !pc && (activeP === 'custom' || !GEN_PLAN))
+    BOOT_WARN = tr('保存的户型数据已损坏，已回退样板户型', 'Saved floor-plan data was corrupted — reverted to the sample plan');
+} catch(e) { BOOT_WARN = tr('保存的户型数据已损坏，已回退样板户型', 'Saved floor-plan data was corrupted — reverted to the sample plan'); }
 
 /*__PLANGEN_START__*/
 /* ============================================================
@@ -1325,13 +1447,26 @@ const ui = {tool:'select', sel:null, mA:null, mCur:null,
   layers:{dims:true, labels:true, furn:true, grid:false, bearing:false, wallSnap:true}};
 let view = {x0:0, y0:0, s:.06};
 const undoStack = [], redoStack = [];
+let nudgeHist = {id: null, t: 0};   // 方向键微调的历史合并状态（四期）：短时窗内同一对象连按只记一条撤销
 
-function save(){ try { localStorage.setItem(STORE, JSON.stringify(state)); } catch(e) {} }
+let saveFailT = 0, lastSaveAt = 0;
+function paintSaveState(){
+  const el = $('#saveState'); if (!el || !lastSaveAt) return;
+  const d = new Date(lastSaveAt);
+  el.textContent = tr('已保存 ', 'Saved ') + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function save(){
+  try { localStorage.setItem(STORE, JSON.stringify(state)); lastSaveAt = Date.now(); paintSaveState(); }
+  catch(e){   // 配额满 / 隐私模式写入失败：节流警告，别让用户闷头编辑、刷新全失
+    const now = Date.now();
+    if (now - saveFailT > 10000){ saveFailT = now; toast(tr('保存失败，刷新后可能丢失修改', 'Save failed — changes may be lost if you refresh')); }
+  }
+}
 const snap = () => JSON.stringify(state);
-function commit(before){ undoStack.push(before); if (undoStack.length > 150) undoStack.shift(); redoStack.length = 0; save(); }
+function commit(before){ undoStack.push(before); if (undoStack.length > 150) undoStack.shift(); redoStack.length = 0; nudgeHist = {id: null, t: 0}; save(); }
 function mutate(fn){ const b = snap(); fn(); commit(b); renderAll(); }
-function undo(){ if (!undoStack.length) return toast(tr('没有可撤销的操作', 'Nothing to undo')); redoStack.push(snap()); state = JSON.parse(undoStack.pop()); validateSel(); save(); renderAll(); }
-function redo(){ if (!redoStack.length) return; undoStack.push(snap()); state = JSON.parse(redoStack.pop()); validateSel(); save(); renderAll(); }
+function undo(){ if (!undoStack.length) return toast(tr('没有可撤销的操作', 'Nothing to undo')); redoStack.push(snap()); state = JSON.parse(undoStack.pop()); validateSel(); nudgeHist = {id: null, t: 0}; save(); renderAll(); }
+function redo(){ if (!redoStack.length) return; undoStack.push(snap()); state = JSON.parse(redoStack.pop()); validateSel(); nudgeHist = {id: null, t: 0}; save(); renderAll(); }
 function validateSel(){ if (ui.sel?.kind==='furn' && !getF(ui.sel.id)) ui.sel = null; }
 const getF = id => state.furniture.find(f => f.id === id);
 
@@ -1753,9 +1888,11 @@ function renderFab(){
 function clearLayout(){
   const n = state.furniture.length;
   if (!n) return toast(tr('当前没有布置任何家具', 'There is no furniture to clear'));
-  if (!confirm(tr(`确定清空全部 ${n} 件家具 / 家电吗？\n墙体、地面材料和测量线会保留，可点「撤销」恢复。`, `Remove all ${n} furniture / appliance items?\nWalls, flooring and measurements are kept. You can Undo this.`))) return;
-  ui.sel = null; mutate(() => state.furniture = []);
-  toast(tr('已清空布置，可点「撤销」恢复', 'Layout cleared — Undo to restore'));
+  // 两步确认（不用原生弹窗，理由同 armConfirm 注释）：墙体、地面材料和测量线保留，清后可撤销
+  armConfirm($('#clearAll'), tr(`确定清空 ${n} 件？`, `Clear all ${n}?`), () => {
+    ui.sel = null; mutate(() => state.furniture = []);
+    toast(tr('已清空布置，可点「撤销」恢复', 'Layout cleared — Undo to restore'));
+  });
 }
 
 /* 侧栏开合：which = 'lib' | 'panel' | null，open 不传则切换。
@@ -2108,7 +2245,14 @@ document.addEventListener('keydown', e => {
   else if (k === 'escape'){ if (ui.mA){ ui.mA = null; renderMeasure(); } else { if (ui.tool !== 'select') setTool('select'); select(null); } }
   else if (k.startsWith('arrow') && ui.sel?.kind === 'furn'){
     e.preventDefault(); const st = e.shiftKey ? 100 : 10;
-    mutate(() => { const f = getF(ui.sel.id); if (k==='arrowleft') f.cx -= st; if (k==='arrowright') f.cx += st; if (k==='arrowup') f.cy -= st; if (k==='arrowdown') f.cy += st; });
+    const f = getF(ui.sel.id); if (!f) return;
+    // 微调合并（四期）：800ms 内对同一件家具连按只入一条撤销记录，长按不再刷满 150 步栈；其它变更经 commit 自动断链
+    const now = performance.now();
+    if (!(nudgeHist.id === f.id && now - nudgeHist.t < 800)) commit(snap());
+    if (k === 'arrowleft') f.cx -= st; if (k === 'arrowright') f.cx += st;
+    if (k === 'arrowup') f.cy -= st; if (k === 'arrowdown') f.cy += st;
+    nudgeHist = {id: f.id, t: now};
+    save(); renderAll();
   }
   else if (k === '+' || k === '=') zoomCenter(1.25);
   else if (k === '-') zoomCenter(.8);
@@ -2188,6 +2332,8 @@ function exportPNG(){
   clone.setAttribute('viewBox', `${BOUNDS.x} ${BOUNDS.y} ${BOUNDS.w} ${BOUNDS.h}`);
   clone.setAttribute('width', W); clone.setAttribute('height', H);
   clone.querySelector('#gSel').innerHTML = '';
+  const ge = clone.querySelector('#gEdit'); if (ge) ge.innerHTML = '';   // 编辑层（方块/轮廓）不入图
+  clone.classList.remove('editing');   // 克隆带 editing 类会按编辑模式 CSS 把底层户型一并隐藏
   clone.querySelector('#gGrid').innerHTML = `<rect x="-20000" y="-20000" width="55000" height="55000" fill="${ui.layers.grid?'url(#grid)':'#f7f4ee'}"/>`;
   const bg = document.createElementNS('http://www.w3.org/2000/svg','rect');
   Object.entries({x:-20000,y:-20000,width:55000,height:55000,fill:'#f7f4ee'}).forEach(([k,v]) => bg.setAttribute(k,v));
@@ -2267,17 +2413,50 @@ document.addEventListener('pointerdown', e => { const m = $('details.menu'); if 
 matchMedia('(max-width:1100px)').addEventListener('change', () => drawer(null));
 drawer(null);                                  // 恢复上次的面板收起状态
 $('#exportPng').onclick = exportPNG;
-$('#exportJson').onclick = () => download(tr('户型装修方案', 'floor-plan-design') + '.json', new Blob([JSON.stringify(state, null, 2)], {type:'application/json'}));
-$('#importJson').onclick = () => $('#fileIn').click();
+/* 导出带版本号与户型指纹（_v/_fp）：导入时指纹与当前户型不符（或旧文件无指纹）先警告再导入 */
+$('#exportJson').onclick = () => download(tr('户型装修方案', 'floor-plan-design') + '.json',
+  new Blob([JSON.stringify({...state, _v: 2, _fp: planFingerprint()}, null, 2)], {type:'application/json'}));
+let pendingImport = null;   // 指纹不符、等待用户二次确认的导入内容
+function applyImport(s){
+  const b = snap();
+  state = sanitizeDesign(s) || defaultState();
+  ui.sel = null; commit(b); renderAll();
+  toast(tr('方案已导入', 'Plan imported'));
+}
+$('#importJson').onclick = () => {
+  if (pendingImport){   // 第二步确认走 armConfirm（不用原生弹窗）：按钮已被文件处理器置为待确认态
+    armConfirm($('#importJson'), tr('户型不同，确认导入？', 'Different plan — import?'), () => {
+      const s = pendingImport; pendingImport = null; applyImport(s);
+    });
+    return;
+  }
+  $('#fileIn').click();
+};
 $('#fileIn').onchange = e => {
   const file = e.target.files[0]; if (!file) return;
   file.text().then(txt => {
-    try { const s = JSON.parse(txt); if (!Array.isArray(s.furniture)) throw 0; const b = snap(); state = fixState(s); ui.sel = null; commit(b); renderAll(); toast(tr('方案已导入', 'Plan imported')); }
-    catch(err){ toast(tr('文件格式不正确', 'Invalid file format')); }
+    pendingImport = null;
+    let s = null;
+    try { s = JSON.parse(txt); } catch(err) {}
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return toast(tr('文件格式不正确', 'Invalid file format'));
+    const why = validateDesign(s);   // 深校验在 commit 落盘之前：任一不合规整份拒绝、状态零变更
+    if (why) return toast(tr('文件格式不正确：', 'Invalid file: ') + why);
+    if (s._fp && s._fp === planFingerprint()) return applyImport(s);
+    // 指纹缺失（旧文件）或与当前户型不符：拆墙/材料记录按下标与房间 id 对应，套错户型会错位，先警告
+    pendingImport = s;
+    armConfirm($('#importJson'), tr('户型不同，确认导入？', 'Different plan — import?'), () => {
+      const s2 = pendingImport; pendingImport = null; if (s2) applyImport(s2);
+    });
+    toast(tr('这份方案来自别的户型，墙面材料 / 拆墙记录可能对不上；如需导入，请再点一次「导入 JSON」确认', 'This plan belongs to a different floor plan — floor materials / demolished walls may not line up. Tap "Import JSON" once more to import anyway.'));
   });
   e.target.value = '';
 };
-$('#reset').onclick = () => { if (confirm(tr('恢复为默认设计方案？（可撤销）', 'Reset to the default design? (undoable)'))){ const b = snap(); state = defaultState(); ui.sel = null; commit(b); renderAll(); } };
+$('#reset').onclick = () => {
+  armConfirm($('#reset'), tr('确定恢复默认？', 'Reset to default?'), () => {
+    const b = snap(); state = defaultState(); ui.sel = null; commit(b); renderAll();
+    toast(tr('已恢复默认设计方案（可撤销）', 'Restored the default design (undoable)'));
+  });
+};
 // 横竖屏切换、表头换行等都会改变画布尺寸；尺寸从 0 恢复（如首次布局）时重新适应窗口
 // 其余尺寸变化（收起 / 展开面板等）保持画面中心不动
 let lastW = 0, lastH = 0;
@@ -2302,6 +2481,7 @@ applyStaticLang(); syncFullscreen();
 buildDefs(); buildLib(); renderOpenings(); renderDims();
 $('#tip').textContent = TIPS()['2d'];
 fitView(); renderAll();
+if (BOOT_WARN) toast(BOOT_WARN);   // 启动时存档损坏的回退提示（见 sanitizeDesign / sanitizePlan）
 
 /* ======================= 生成户型面板（MORE9 二次开发） ======================= */
 const GEN_LAYOUTS = [
@@ -2346,13 +2526,13 @@ $('#genGo').onclick = () => {
   armConfirm($('#genGo'), tr('确定替换并生成？', 'Replace & generate?'), () => {
     const plan = planGen({area, ...GEN_LAYOUTS[li], layoutIndex: li,
       length: L >= 4 && L <= 40 ? L : null, width: Wd >= 4 && Wd <= 40 ? Wd : null});
-    try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.setItem(ACTIVE_KEY, 'gen'); localStorage.removeItem(STORE); } catch(e) {}
+    try { localStorage.setItem(GEN_KEY, JSON.stringify(plan)); localStorage.setItem(ACTIVE_KEY, 'gen'); localStorage.removeItem(STORE); localStorage.removeItem(ED_DRAFT_KEY); } catch(e) {}
     location.reload();
   });
 };
 $('#genRestore').onclick = () => {
   armConfirm($('#genRestore'), tr('确定恢复样板？', 'Restore sample?'), () => {
-    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(CUSTOM_KEY); localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(STORE); } catch(e) {}
+    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(CUSTOM_KEY); localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(STORE); localStorage.removeItem(ED_DRAFT_KEY); } catch(e) {}
     location.reload();
   });
 };
@@ -2362,7 +2542,7 @@ $('#genRestore').onclick = () => {
  * 相邻块边对齐吸附，块间不许重叠）；门窗模式点墙段切换开洞。点「生成户型」后
  * 经 blocksToPlan 换算成几何全局量同构的数据，写入 huxing-custom-v1 并重载，
  * 之后 2D/3D/拆墙/造价/漫游等全部原有功能都在自定义户型上工作。 */
-var ED = {on: false, mode: 'blocks', blocks: [], openings: {}, sel: null, drag: null, seq: 0, bad: false, palKey: ''};
+var ED = {on: false, mode: 'blocks', blocks: [], openings: {}, sel: null, drag: null, seq: 0, bad: false, palKey: '', ustack: [], base: ''};
 const ED_TYPES = Object.keys(ROOM_TYPES);
 const snap100 = v => Math.round(v / 100) * 100;
 const edBlock = id => ED.blocks.find(b => b.id === id);
@@ -2390,13 +2570,63 @@ function ensureEdPattern(){
   p.innerHTML = '<path d="M100 0V500M200 0V500M300 0V500M400 0V500M0 100H500M0 200H500M0 300H500M0 400H500" stroke="#e7e0d0" stroke-width="5"/><path d="M0 0H500M0 0V500" stroke="#d5cbb6" stroke-width="9"/>';
   $('#defs').appendChild(p);
 }
+/* ---- 编辑器草稿（四期）：改动实时存草稿，退出 / Esc / 刷新都不再丢；
+ * 与进入编辑器时的基线（已应用方案）一致时自动清稿，生成成功后也清稿 ---- */
+function edTouch(){
+  try {
+    const cur = JSON.stringify({blocks: ED.blocks, openings: ED.openings});
+    if (cur === ED.base) localStorage.removeItem(ED_DRAFT_KEY);
+    else localStorage.setItem(ED_DRAFT_KEY, JSON.stringify({blocks: ED.blocks, openings: ED.openings, ustack: ED.ustack}));
+  } catch(e) {}
+}
+function edDraftLoad(){
+  try {
+    const d = JSON.parse(localStorage.getItem(ED_DRAFT_KEY));
+    if (!d || !Array.isArray(d.blocks)) return null;
+    const blocks = [];
+    for (const b of d.blocks){
+      if (!b || typeof b !== 'object') continue;
+      if (![b.x, b.y, b.w, b.h].every(isNum) || b.w < 100 || b.h < 100) continue;
+      const type = ROOM_TYPES[b.type] ? b.type : 'living';
+      blocks.push({id: typeof b.id === 'string' && b.id ? b.id : 'b' + (++ED.seq) + Date.now().toString(36),
+        type, name: typeof b.name === 'string' && b.name ? b.name : ROOM_TYPES[type].name, x: b.x, y: b.y, w: b.w, h: b.h});
+    }
+    const openings = {};
+    if (d.openings && typeof d.openings === 'object' && !Array.isArray(d.openings))
+      for (const [k, v] of Object.entries(d.openings)) if (['win', 'door', 'none', 'slide'].includes(v)) openings[k] = v;
+    const ustack = [];
+    if (Array.isArray(d.ustack)) for (const s of d.ustack){
+      if (typeof s !== 'string') continue;
+      try { const o = JSON.parse(s); if (o && Array.isArray(o.blocks) && o.openings && typeof o.openings === 'object' && !Array.isArray(o.openings)) ustack.push(s); } catch(e) {}
+    }
+    return {blocks, openings, ustack: ustack.slice(-50)};
+  } catch(e) { return null; }
+}
+/* ---- 编辑器撤销（四期）：{blocks, openings} 快照栈，上限 50；
+ * 结构性操作在改动前入栈，拖动在拖结束且确有变化时入栈（存拖前快照） ---- */
+function edPushUndo(){
+  ED.ustack.push(JSON.stringify({blocks: ED.blocks, openings: ED.openings}));
+  if (ED.ustack.length > 50) ED.ustack.shift();
+}
+function edUndo(){
+  if (!ED.ustack.length) return toast(tr('没有可撤销的操作', 'Nothing to undo'));
+  const s = JSON.parse(ED.ustack.pop());
+  ED.blocks = s.blocks; ED.openings = s.openings;
+  if (ED.sel && !edBlock(ED.sel)) ED.sel = null;
+  ED.bad = false;
+  edTouch(); renderEdit();
+}
 function fitEditView(){
   if (!ED.blocks.length || !svg.clientWidth) return;
   const x0 = Math.min(...ED.blocks.map(b => b.x)) - 1400, y0 = Math.min(...ED.blocks.map(b => b.y)) - 1400;
   const x1 = Math.max(...ED.blocks.map(b => b.x + b.w)) + 1400, y1 = Math.max(...ED.blocks.map(b => b.y + b.h)) + 1400;
-  view.s = Math.min(svg.clientWidth / (x1 - x0), svg.clientHeight / (y1 - y0));
+  // 可用高度扣除底部编辑面板的实际高度，南侧方块不再被适配到面板背后
+  const panel = $('#editPanel');
+  const panelH = panel && !panel.hidden ? (panel.offsetHeight || 0) + 24 : 0;
+  const availH = Math.max(160, svg.clientHeight - panelH);
+  view.s = Math.min(svg.clientWidth / (x1 - x0), availH / (y1 - y0));
   view.x0 = x0 - (svg.clientWidth / view.s - (x1 - x0)) / 2;
-  view.y0 = y0 - (svg.clientHeight / view.s - (y1 - y0)) / 2;
+  view.y0 = y0 - (availH / view.s - (y1 - y0)) / 2;
   applyView();
 }
 function selectBlock(id){ ED.sel = id; renderEdProps(); }
@@ -2408,7 +2638,25 @@ function renderEdProps(){
   if (document.activeElement !== sel) sel.value = b.type;
   const nmIn = $('#edName');
   if (document.activeElement !== nmIn) nmIn.value = b.name;
-  $('#edSize').textContent = `${tr('宽', 'W')} ${(b.w / 1000).toFixed(2)} m × ${tr('深', 'D')} ${(b.h / 1000).toFixed(2)} m · ${(b.w * b.h / 1e6).toFixed(1)} m²`;
+  const wIn = $('#edW'), dIn = $('#edD');
+  if (document.activeElement !== wIn) wIn.value = Math.round(b.w);
+  if (document.activeElement !== dIn) dIn.value = Math.round(b.h);
+  $('#edSize').textContent = tr('面积 ', 'Area ') + (b.w * b.h / 1e6).toFixed(1) + ' m²';
+}
+/* 块尺寸数值输入（单位 mm、步进与主模式家具数值面板一致）：最小 600mm，且不得与其它块重叠，非法回退原值并说明 */
+function edSetBlockSize(which, input){
+  const b = edBlock(ED.sel); if (!b) return;
+  const v = parseFloat(input.value);
+  const bad = !isNum(v) || v < 600 || v > 30000
+    || edOverlap(b.id, b.x, b.y, which === 'w' ? v : b.w, which === 'h' ? v : b.h);
+  if (bad){
+    input.value = Math.round(which === 'w' ? b.w : b.h);
+    toast(tr('尺寸无效（最小 600mm，且不能与其它房间重叠）', 'Invalid size (min 600 mm, and blocks must not overlap)'));
+    return;
+  }
+  edPushUndo();
+  b[which] = v; ED.bad = false;
+  edTouch(); renderEdit();
 }
 function edFillTypes(){
   $('#edType').innerHTML = ED_TYPES.map(t => `<option value="${t}">${esc(nm(ROOM_TYPES[t].name))}</option>`).join('');
@@ -2422,7 +2670,11 @@ function renderEdPanel(){
         + `<span class="muted ed-note">${tr('点类型加一块 · 拖动移动 · 拖边角改尺寸 · 自动吸附对齐 · 重叠会被阻止。所有方块的外边连起来就是房子的外围轮廓，拖动方块轮廓会跟着变。', 'Tap a type to add a block · drag to move · drag edges/corners to resize · snaps to grid & neighbours · overlaps are blocked. The outer edges of all the blocks together form the outline of the house — it updates as you drag.')}</span>`;
       pal.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => addBlock(btn.dataset.add));
     } else {
-      pal.innerHTML = `<span class="muted ed-note">${tr('点外墙段循环切换：窗 → 门 → 无；点内墙段：门 → 推拉门 → 无。把某段外墙设为「门」，它就是入户门（默认自动放在最长的南/西外墙段）。★ 标记当前入户门。', 'Tap an exterior segment to cycle window → door → none; an interior segment cycles door → sliding → none. Setting an exterior segment to "door" makes it the entry (by default the entry is auto-placed on the longest south/west exterior segment). ★ marks the entry.')}</span>`;
+      pal.innerHTML = `<span class="ed-legend"><i style="background:#7fb3d5"></i>${tr('窗', 'Window')}</span>`
+        + `<span class="ed-legend"><i style="background:#f4a259"></i>${tr('门', 'Door')}</span>`
+        + `<span class="ed-legend"><i style="background:#8fbc94"></i>${tr('推拉', 'Sliding')}</span>`
+        + `<span class="ed-legend"><i style="background:#d8d3c3"></i>${tr('无', 'None')}</span>`
+        + `<span class="muted ed-note">${tr('点外墙段循环切换：窗 → 门 → 无；点内墙段：门 → 推拉门 → 无。把某段外墙设为「门」，它就是入户门（默认自动放在最长的南/西外墙段）。★ 标记当前入户门。', 'Tap an exterior segment to cycle window → door → none; an interior segment cycles door → sliding → none. Setting an exterior segment to "door" makes it the entry (by default the entry is auto-placed on the longest south/west exterior segment). ★ marks the entry.')}</span>`;
     }
   }
   const sumEl = $('#edSummary');
@@ -2433,6 +2685,7 @@ function renderEdPanel(){
     sumEl.innerHTML = `<span class="muted" data-ed-summary="1">${tr(`整体宽 ${sw.toFixed(1)} m × 进深 ${sd.toFixed(1)} m · 占地面积约 ${sa.toFixed(1)} m²`, `Overall ${sw.toFixed(1)} m wide × ${sd.toFixed(1)} m deep · footprint ≈ ${sa.toFixed(1)} m²`)}</span>`;
     sumEl.hidden = false;
   } else { sumEl.hidden = true; sumEl.innerHTML = ''; }
+  $('#edUndo').disabled = !ED.ustack.length;
   renderEdProps();
 }
 function renderEdit(){
@@ -2468,10 +2721,13 @@ function renderEdit(){
       </g>`;
       if (sel){
         const hs = Math.min(420, Math.max(60, 11 / (view.s || .06)));
+        // 透明热区：仿主模式 COARSE 做法，粗指针下手柄周围约 24px 半径都可命中（手指遮挡看不见手柄时也能拖）
+        const hot = hs / 2 + (COARSE ? 24 : 8) / (view.s || .06);
         const pts = [[b.x, b.y, 'nw'], [cx, b.y, 'n'], [b.x + b.w, b.y, 'ne'], [b.x + b.w, cy, 'e'],
                      [b.x + b.w, b.y + b.h, 'se'], [cx, b.y + b.h, 's'], [b.x, b.y + b.h, 'sw'], [b.x, cy, 'w']];
         for (const [hx, hy, cur] of pts)
-          s += `<rect data-handle="${cur}" x="${hx - hs / 2}" y="${hy - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#b5653a" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+          s += `<rect data-handle="${cur}" x="${hx - hot}" y="${hy - hot}" width="${hot * 2}" height="${hot * 2}" fill="rgba(0,0,0,0)" pointer-events="all"/>`
+             + `<rect x="${hx - hs / 2}" y="${hy - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#b5653a" stroke-width="1.5" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
       }
     }
   } else {
@@ -2482,9 +2738,11 @@ function renderEdit(){
     }
     const {shared, ext} = edSegs(), ek = edEntryKey();
     const colFor = m => m === 'win' ? '#4f7394' : m === 'door' ? '#b5653a' : m === 'slide' ? '#2f5d62' : '#b9b0a0';
+    // 命中线宽随缩放换算成屏幕像素（粗指针约 36px / 普通约 24px），不再写死——缩放拉远时手机上仍点得中
+    const segHitW = Math.max(360, Math.min(1200, (COARSE ? 36 : 24) / (view.s || .06)));
     const line = (sg, m, key, kind) => {
       const [x1, y1, x2, y2] = sg.axis === 'h' ? [sg.a0, sg.fixed, sg.a1, sg.fixed] : [sg.fixed, sg.a0, sg.fixed, sg.a1];
-      return `<line data-seg="${key}" data-kind="${kind}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="rgba(0,0,0,0)" stroke-width="360" pointer-events="stroke"/>
+      return `<line data-seg="${key}" data-kind="${kind}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="rgba(0,0,0,0)" stroke-width="${segHitW}" pointer-events="stroke"/>
         <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${colFor(m)}" stroke-width="110" stroke-linecap="round" ${m === 'none' ? 'stroke-dasharray="180 140"' : ''} pointer-events="none"/>`;
     };
     for (const sg of ext){
@@ -2517,8 +2775,10 @@ function addBlock(type){
     for (let gx = X0 - 2000; gx < X0 + 22000; gx += 500)
       if (!edOverlap(null, gx, gy, t.w, t.h)){ px = gx; py = gy; found = true; break outer; }
   const b = {id: 'b' + (++ED.seq) + Date.now().toString(36), type, name, x: px, y: py, w: t.w, h: t.h};
+  edPushUndo();
   ED.blocks.push(b);
   selectBlock(b.id);
+  edTouch();
   renderEdit();
   const vx1 = view.x0 + svg.clientWidth / view.s, vy1 = view.y0 + svg.clientHeight / view.s;
   if (svg.clientWidth && (b.x < view.x0 || b.y < view.y0 || b.x + b.w > vx1 || b.y + b.h > vy1)) fitEditView();
@@ -2527,6 +2787,7 @@ function cycleSeg(key, kind){
   const {shared, ext} = edSegs();
   if (kind === 'ex'){
     if (!ext.some(sg => exKey(sg) === key)) return;
+    edPushUndo();
     const cur = ED.openings[key] || 'win';
     ED.openings[key] = {win: 'door', door: 'none', none: 'win'}[cur];
     toast(tr({win: '这段外墙：窗', door: '这段外墙：门（入户门取最长的一段）', none: '这段外墙：不开洞'}[ED.openings[key]],
@@ -2534,6 +2795,7 @@ function cycleSeg(key, kind){
   } else {
     const sg = shared.find(x => inKey(x) === key);
     if (!sg) return;
+    edPushUndo();
     const bal = (edBlock(sg.a) || {}).type === 'balcony' || (edBlock(sg.b) || {}).type === 'balcony';
     const cur = ED.openings[key] || (bal ? (sg.len >= 1400 ? 'slide' : 'door') : 'door');
     const order = ['door', 'slide', 'none'];
@@ -2541,6 +2803,7 @@ function cycleSeg(key, kind){
     toast(tr({door: '这段内墙：门', slide: '这段内墙：推拉门', none: '这段内墙：实墙不开洞'}[ED.openings[key]],
              {door: 'Interior segment: door', slide: 'Interior segment: sliding door', none: 'Interior segment: solid wall'}[ED.openings[key]]));
   }
+  edTouch();
   renderEdit();
 }
 /* 移动时的边对齐吸附：块的左右/上下边吸到其他块的同轴边（130mm 内） */
@@ -2563,8 +2826,32 @@ function edAlignEdge(b, axis, v){
   }
   return out;
 }
+/* 编辑器双指捏合（四期）：记录活动触点，第二指落下时放弃单指拖动并转捏合，操作共享视图变换 */
+const edPts = new Map();
+function edPinchFrame(){
+  const [a, b] = [...edPts.values()];
+  const r = svg.getBoundingClientRect();
+  return {cx: (a.x + b.x) / 2 - r.left, cy: (a.y + b.y) / 2 - r.top, d: Math.hypot(a.x - b.x, a.y - b.y)};
+}
 svg.addEventListener('pointerdown', e => {
   if (!ED.on || e.button === 1 || e.button === 2) return;
+  if (e.pointerType !== 'mouse'){
+    if (edPts.size >= 1){
+      // 第二指：回退进行中的单指拖动（块回到拖前位置），转双指捏合缩放/平移
+      edPts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+      if (ED.drag && (ED.drag.kind === 'move' || ED.drag.kind === 'resize')){
+        const b = edBlock(ED.drag.id);
+        if (b && ED.drag.orig){ b.x = ED.drag.orig.x; b.y = ED.drag.orig.y; b.w = ED.drag.orig.w; b.h = ED.drag.orig.h; }
+        ED.bad = false; ED.beforeSnap = null; renderEdit();
+      }
+      const f = edPinchFrame();
+      const s0 = view.s > 0 ? view.s : .06;   // 兜底：缩放为 0 时（无头环境等）不算出 NaN 锚点
+      ED.drag = {kind: 'pinch', d0: f.d, s0, wx: view.x0 + f.cx / s0, wy: view.y0 + f.cy / s0};
+      try { svg.setPointerCapture(e.pointerId); } catch(err) {}
+      return;
+    }
+    edPts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  }
   if (e.pointerType !== 'mouse' && ED.drag) return;
   const p = toMM(e), t = e.target;
   ED.bad = false;
@@ -2575,20 +2862,35 @@ svg.addEventListener('pointerdown', e => {
   } else {
     const hEl = t.closest && t.closest('[data-handle]');
     const gEl = t.closest && t.closest('[data-block]');
-    if (hEl && ED.sel && edBlock(ED.sel)) ED.drag = {kind: 'resize', id: ED.sel, handle: hEl.dataset.handle, orig: {...edBlock(ED.sel)}};
+    if (hEl && ED.sel && edBlock(ED.sel)){
+      ED.beforeSnap = JSON.stringify({blocks: ED.blocks, openings: ED.openings});
+      ED.drag = {kind: 'resize', id: ED.sel, handle: hEl.dataset.handle, orig: {...edBlock(ED.sel)}};
+    }
     else if (gEl && edBlock(gEl.dataset.block)){
       const b = edBlock(gEl.dataset.block);
       selectBlock(b.id); renderEdit();
-      ED.drag = {kind: 'move', id: b.id, dx: p.x - b.x, dy: p.y - b.y};
+      ED.beforeSnap = JSON.stringify({blocks: ED.blocks, openings: ED.openings});
+      ED.drag = {kind: 'move', id: b.id, dx: p.x - b.x, dy: p.y - b.y, orig: {...b}};
     } else { selectBlock(null); renderEdit(); ED.drag = {kind: 'pan', sx: e.clientX, sy: e.clientY, x0: view.x0, y0: view.y0}; }
   }
   try { svg.setPointerCapture(e.pointerId); } catch(err) {}
 });
 svg.addEventListener('pointermove', e => {
   if (!ED.on) return;
+  if (e.pointerType !== 'mouse' && edPts.has(e.pointerId)) edPts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  const d = ED.drag;
+  if (d && d.kind === 'pinch'){   // 捏合只用客户区坐标，先于坐标换算处理
+    if (edPts.size >= 2 && d.d0 > 0){
+      const f = edPinchFrame();
+      view.s = Math.min(1.2, Math.max(.008, d.s0 * f.d / d.d0));
+      view.x0 = d.wx - f.cx / view.s; view.y0 = d.wy - f.cy / view.s;
+      applyView();
+    }
+    return;
+  }
   const p = toMM(e);
   $('#cx').textContent = Math.round(p.x) + ' mm'; $('#cy').textContent = Math.round(p.y) + ' mm';
-  const d = ED.drag; if (!d) return;
+  if (!d) return;
   if (d.kind === 'pan'){ view.x0 = d.x0 - (e.clientX - d.sx) / view.s; view.y0 = d.y0 - (e.clientY - d.sy) / view.s; applyView(); return; }
   const b = edBlock(d.id); if (!b) return;
   if (d.kind === 'move'){
@@ -2608,9 +2910,22 @@ svg.addEventListener('pointermove', e => {
   }
   renderEdit();
 });
-function edEndDrag(){
+function edEndDrag(e){
+  if (e && e.pointerId !== undefined) edPts.delete(e.pointerId);
   if (!ED.on) return;
-  if (ED.drag && ED.bad) toast(tr('与其他房间重叠了，已回退到上一个位置', 'Overlaps another room — kept the last valid position'));
+  if (ED.drag && ED.drag.kind === 'pinch'){ if (edPts.size < 2) ED.drag = null; return; }
+  if (ED.drag){
+    if (ED.bad) toast(tr('与其他房间重叠了，已回退到上一个位置', 'Overlaps another room — kept the last valid position'));
+    // 拖动结束且确有变化：把拖前快照入撤销栈，并把新状态存入草稿
+    if ((ED.drag.kind === 'move' || ED.drag.kind === 'resize') && ED.beforeSnap){
+      if (JSON.stringify({blocks: ED.blocks, openings: ED.openings}) !== ED.beforeSnap){
+        ED.ustack.push(ED.beforeSnap);
+        if (ED.ustack.length > 50) ED.ustack.shift();
+        edTouch();
+      }
+      ED.beforeSnap = null;
+    }
+  }
   ED.drag = null; ED.bad = false;
   renderEdit();
 }
@@ -2619,19 +2934,22 @@ svg.addEventListener('pointercancel', edEndDrag);
 document.addEventListener('keydown', e => {
   if (!ED.on || e.target.matches('input,select,textarea')) return;
   if (e.key === 'Escape') exitEdit();
-  else if ((e.key === 'Delete' || e.key === 'Backspace') && ED.sel){ ED.blocks = ED.blocks.filter(x => x.id !== ED.sel); ED.sel = null; renderEdit(); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')){ e.preventDefault(); edUndo(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && ED.sel){ edPushUndo(); ED.blocks = ED.blocks.filter(x => x.id !== ED.sel); ED.sel = null; edTouch(); renderEdit(); }
 });
 function enterEdit(){
   closeGen(); select(null);
   if (is3D()) setView('2d');
   ED.blocks = []; ED.openings = {}; ED.sel = null; ED.mode = 'blocks'; ED.bad = false; ED.drag = null; ED.palKey = '';
+  ED.ustack = []; ED.beforeSnap = null; edPts.clear();
+  let loadedMsg = null;
   if (CUSTOM_PLAN && Array.isArray(CUSTOM_PLAN.blocks) && CUSTOM_PLAN.blocks.length){
     ED.blocks = CUSTOM_PLAN.blocks.map(b => ({...b}));
     ED.openings = {...(CUSTOM_PLAN.openings || {})};
-    toast(tr('已载入上次的自定义户型积木，接着改就行', 'Loaded your saved custom blocks'));
+    loadedMsg = tr('已载入上次的自定义户型积木，接着改就行', 'Loaded your saved custom blocks');
   } else if (GEN_PLAN){
     ED.blocks = planRoomsToBlocks(GEN_PLAN.rooms);
-    toast(tr('已把生成户型转成积木，可直接改', 'The generated plan was converted to blocks'));
+    loadedMsg = tr('已把生成户型转成积木，可直接改', 'The generated plan was converted to blocks');
   } else {
     ED.blocks = [
       {id: 's1', type: 'master', name: '主卧', x: 0, y: 0, w: 4000, h: 3300},
@@ -2641,6 +2959,14 @@ function enterEdit(){
       {id: 's5', type: 'balcony', name: '阳台', x: 4000, y: 4400, w: 2200, h: 1500},
     ];
   }
+  // 基线 = 已应用方案的块；未应用的草稿与基线不同则优先恢复草稿（四期）
+  ED.base = JSON.stringify({blocks: ED.blocks, openings: ED.openings});
+  const draft = edDraftLoad();
+  if (draft && JSON.stringify({blocks: draft.blocks, openings: draft.openings}) !== ED.base){
+    ED.blocks = draft.blocks; ED.openings = draft.openings;
+    ED.ustack = draft.ustack || [];
+    toast(tr('已恢复上次没拼完的草稿', 'Restored your unfinished draft'));
+  } else if (loadedMsg) toast(loadedMsg);
   ED.on = true;
   svg.classList.add('editing');
   edFillTypes();
@@ -2661,7 +2987,9 @@ $('#edExit').onclick = exitEdit;
 $('#edClear').onclick = () => {
   if (!ED.blocks.length) return toast(tr('画布已经是空的', 'The canvas is already empty'));
   armConfirm($('#edClear'), tr('确定清空全部？', 'Clear everything?'), () => {
+    edPushUndo();
     ED.blocks = []; ED.openings = {}; ED.sel = null; ED.bad = false;
+    edTouch();
     renderEdit();
     toast(tr('已清空，从零开始拼吧', 'Cleared — start fresh'));
   });
@@ -2674,29 +3002,39 @@ $('#edModes').addEventListener('click', e => {
 });
 $('#edType').onchange = e => {
   const b = edBlock(ED.sel); if (!b) return;
+  edPushUndo();
   if (b.name === ROOM_TYPES[b.type].name) b.name = ROOM_TYPES[e.target.value].name;
   b.type = e.target.value;
+  edTouch();
   renderEdit();
 };
 $('#edName').onchange = e => {
   const b = edBlock(ED.sel); if (!b) return;
+  edPushUndo();
   b.name = e.target.value.trim() || b.name;
+  edTouch();
   renderEdit();
 };
+$('#edW').onchange = e => edSetBlockSize('w', e.target);
+$('#edD').onchange = e => edSetBlockSize('h', e.target);
+$('#edUndo').onclick = edUndo;
 $('#edDup').onclick = () => {
   const b = edBlock(ED.sel); if (!b) return;
   for (const [dx, dy] of [[300, 300], [600, 0], [0, 600], [-300, 300], [300, -300], [1200, 0], [0, 1200], [-1200, 0], [0, -1200]]){
     if (!edOverlap(null, b.x + dx, b.y + dy, b.w, b.h)){
       const n = {...b, id: 'b' + (++ED.seq) + Date.now().toString(36), x: b.x + dx, y: b.y + dy};
-      ED.blocks.push(n); selectBlock(n.id); renderEdit(); return;
+      edPushUndo();
+      ED.blocks.push(n); selectBlock(n.id); edTouch(); renderEdit(); return;
     }
   }
   toast(tr('附近没有空位放复制块', 'No free space nearby for the copy'));
 };
 $('#edDel').onclick = () => {
   if (!ED.sel) return;
+  edPushUndo();
   ED.blocks = ED.blocks.filter(x => x.id !== ED.sel);
   ED.sel = null;
+  edTouch();
   renderEdit();
 };
 $('#edApply').onclick = () => {
@@ -2708,13 +3046,13 @@ $('#edApply').onclick = () => {
     for (const k of Object.keys(ED.openings)) if (valid.has(k)) ops[k] = ED.openings[k];
     const plan = blocksToPlan(ED.blocks, ops);
     if (!plan) return toast(tr('生成失败，请调整布局后重试', 'Generation failed — adjust the layout and retry'));
-    try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(plan)); localStorage.setItem(ACTIVE_KEY, 'custom'); localStorage.removeItem(STORE); } catch(e) {}
+    try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(plan)); localStorage.setItem(ACTIVE_KEY, 'custom'); localStorage.removeItem(STORE); localStorage.removeItem(ED_DRAFT_KEY); } catch(e) {}
     location.reload();
   });
 };
 $('#edRestore').onclick = () => {
   armConfirm($('#edRestore'), tr('确定恢复样板？', 'Restore sample?'), () => {
-    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(CUSTOM_KEY); localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(STORE); } catch(e) {}
+    try { localStorage.removeItem(GEN_KEY); localStorage.removeItem(CUSTOM_KEY); localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(STORE); localStorage.removeItem(ED_DRAFT_KEY); } catch(e) {}
     location.reload();
   });
 };

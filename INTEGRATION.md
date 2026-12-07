@@ -169,3 +169,39 @@ Lin 实测二期后反馈两个问题，本轮修复：
 - `boot_custom.mjs` 新增「场景七」10 条断言：enterEdit 后 #plan 带 editing 类、exitEdit 后去掉；有方块时含 data-outline / data-outline-dims / data-ed-summary；清空两步点击（第一下待确认方块还在、第二下方块为 0）后出现 data-empty-hint 且无 data-outline。
 - 原有四套测试全过：test_custom.mjs、boot_custom.mjs、test_gen.mjs、boot_test.mjs；两个内联脚本过 node --check；全文无外部引用（jsdelivr/cdn 计数 0，Three.js 仍走本地 vendor）。
 - index.html 体积：255,520 → 258,742 字节（+3.2KB）。
+
+## Phase 4：审计修复（2026-12-07，仅源码，未发布）
+
+按 AUDIT-20261207.md 的审计结论实施（任务书编号为准，审计原文小节号见 AUDIT 末尾「四期修复状态」表）。本轮只改 index.html + 新增测试 + 文档，未部署、未动 files/site、未推 GitHub。
+
+### 数据安全（P0）
+- **导入深校验** `validateDesign(s)`：`#fileIn` 导入先全量校验（家具 type 须在 LIB 中、cx/cy/w/d 有限数值且在范围、id 非空唯一；rooms 每项 name 为字符串且 mat 在 MATS 中；demolished 每项须匹配 `w<下标>` 且下标 < WALLS.length；measures 每项 a/b 坐标齐全），任一不合规整份拒绝、状态零变更、toast 带原因。通过后应用仍走 `sanitizeDesign()` 清洗（纵深防御）。
+- **启动净化** `sanitizeDesign()`（并入原 fixState，设计存档逐项清洗、坏条目剔除）与 `sanitizePlan(g)`（genplan/custom 载荷：缺失的 wins/doors/slides 默认 []、doors 须 rect/h/c/o/len 齐全否则剔除、slides 须 rect 齐全、rooms/walls 剔空或非数组整份判废、blocks 逐项清洗）。判废时置 `BOOT_WARN`，初始化末尾统一 toast 回退提示，绝不死页。⚠️ sanitizePlan 在启动覆盖块里执行，只能引用当时已初始化的常量（MATS/WALLS 可以，ROOM_TYPES 在其后定义、不可用）；sanitizeFurnitureList 同理不可用后置的 norm()，角度归一化写成内联式。
+- **导入指纹**：导出 JSON 增加 `_v: 2`、`_fp: planFingerprint()`（房间矩形集合 + 墙数量的 djb2 哈希，如 `fp1-xxxx-36w-10r`）。导入指纹相符直接应用；不符/缺失（旧文件）→ toast 警告 + 「导入 JSON」按钮 armConfirm 两步确认（pendingImport 暂存），超时不点即取消。指纹只比对几何（房间矩形+墙数），同户型的后续编辑不改变指纹。
+
+### 编辑器（P1/P2，用户优先级最高）
+- **草稿不丢失**：新 localStorage 键 `huxing-edit-draft` 存 {blocks, openings}。`ED.base` = 进入编辑器时的已应用方案快照；`edTouch()` 在每次变更（拖动结束/结构操作/门窗切换/撤销）后比对：与基线不同则写草稿、相同则删草稿。enterEdit 时草稿与基线不同 → 优先载入草稿 + toast「已恢复上次没拼完的草稿」。edApply 生成成功、edRestore/genRestore 恢复样板、genGo 生成新户型均 removeItem 清草稿。退出/Esc/刷新都不再丢改动。
+- **编辑器撤销**：`ED.ustack`（{blocks, openings} JSON 快照，上限 50）。结构性操作改动前 `edPushUndo()`；拖动在 pointerdown 存 `ED.beforeSnap`，edEndDrag 时确有变化才入栈。Ctrl/Cmd+Z 与面板「撤销」按钮（`#edUndo`，栈空 disabled，由 renderEdPanel 同步）回退，回退后 edTouch 同步草稿。
+- **触屏**：缩放手柄加透明热区 rect（半径 = 可见手柄半边 + (COARSE?24:8)/view.s），可见手柄 pointer-events:none。双指捏合：`edPts` Map 记录触点，第二指落下回退进行中的单指拖动（块恢复 orig）并转 pinch 拖动态（锚点法：指距比缩放 + 中点平移，共享 view，钳制 [.008, 1.2]）；编辑 pointermove 中捏合分支先于 toMM 处理（捏合只用客户区坐标）。单指行为不变。
+- **适配扣面板**：fitEditView 用 #editPanel offsetHeight + 24 作为不可用高度，纵向按扣除后的可用高度适配。
+- **块尺寸数值输入**：属性行新增 `#edW`/`#edD`（mm、step 10、与家具数值面板一致），`edSetBlockSize()` 校验 600–30000mm + edOverlap，非法 toast 并回退原值；原只读尺寸行改为面积显示。
+- **门窗模式**：墙段命中线宽 `segHitW = clamp(360, (COARSE?36:24)/view.s, 1200)` 随缩放换算；面板门窗模式加常驻图例行（.ed-legend：窗 #7fb3d5 / 门 #f4a259 / 推拉 #8fbc94 / 无 #d8d3c3 色标）。
+
+### 一致性与可见性（P1）
+- **消灭原生 confirm**：clearLayout、#reset 改 armConfirm（注：armConfirm 确认窗口实际为 9 秒）。全文 `confirm(` 仅剩 `armConfirm(`。
+- **保存状态**：页脚新增 `#saveState`，save() 成功显示「已保存 HH:MM」（paintSaveState，语言切换时随 applyStaticLang 刷新）；save() 失败 toast「保存失败，刷新后可能丢失修改」（10 秒节流）。
+- **导出排除编辑层**：exportPNG 克隆清空 #gEdit（原只清 #gSel），并移除克隆 svg 的 editing 类（否则克隆按编辑 CSS 把底层户型隐藏、导出图缺户型）。
+
+### 主模式历史（P2-16）
+- 方向键微调合并：`nudgeHist {id, t}`，800ms 内同一家具连按只 commit 一次；commit/undo/redo 均重置 nudgeHist 断链。行为不变：单步仍可撤销，连按一组一次撤销。
+
+### 存储键变化
+- 新增 `huxing-edit-draft`（编辑器草稿）。其余键不变：huxing-design-v1 / huxing-genplan-v1 / huxing-custom-v1 / huxing-active。
+
+### 测试
+- 新增 `test_phase4.mjs`（52 条断言全过）：毒化导入 6 例被挡且状态零变更 + 合法导入；指纹不符未确认不变/超时取消不变/确认后应用；缺数组 genplan 可启动、损坏 genplan 回退 + BOOT_WARN、损坏设计存档净化；草稿存-退-进恢复、刷新恢复、生成后清除且重进为已生成方案；块数值输入合法/重叠回退/过小回退；编辑器撤销（结构入栈、拖动入栈、按钮禁用）；合成指针事件捏合（转捏合/放大/干净结束）；fitEditView 扣面板（桩高度断言）；exportPNG 序列化不含编辑层且无 editing 类；保存指示；微调合并。全程以抛错桩替换 window.confirm，原生 confirm 一旦被调用即失败。
+- 原四套全过：test_custom / boot_custom / test_gen / boot_test；两个内联脚本过 node --check；外部引用（jsdelivr/cdn）计数 0。
+- index.html 体积：258,862 → 279,348 字节（+20.5KB，含校验/草稿/撤销/捏合与双语文案）。
+
+### 四期补记（2026-12-07 晚，线上实测后修复）
+线上回归发现：编辑器撤销栈在退出编辑时被清空，草稿恢复后「撤销」不可用（加块明明入了栈）。已修：草稿（huxing-edit-draft）载荷增加 ustack 字段（edTouch 写入、edDraftLoad 逐条校验后恢复、enterEdit 恢复草稿时一并恢复栈；基线比较只比 blocks/openings）。test_phase4 新增 4 条跨会话撤销断言（共 56 条全过）。另：线上观察到的「整体尺寸 15.0×14.8 vs 13.0×12.8」经核对是加块前后两个状态的读数（+2.0m 为新块自动落位扩展包围盒、+9.9㎡ 为该块面积），非缺陷。
