@@ -1673,21 +1673,38 @@ function renderOpenings(){
   // 入户标识：生成/自定义户型按入户门位置与朝向计算（箭头在门外指向门），样板户型用原图位置
   const ed = DOORS.find(d => d.entry);
   if ((GEN_PLAN || CUSTOM_PLAN) && ed){
-    const P = GEN_PLAN || CUSTOM_PLAN, [rx0, ry0, rx1, ry1] = ed.rect;
-    if (rx0 < 0){           // 西墙入户（生成户型恒为此式）
+    const [rx0, ry0, rx1, ry1] = ed.rect;
+    /* 入户朝向实测判定（七期）：旧版按门矩形与总包围盒的关系判侧（rx0<0 西 /
+     * ry0>=H 南 / ry1<=0 北 / 其余东），阶梯·凹口轮廓上入户门常落在非极值边
+     * （如北边被邻块顶得更北，ry1>0），一律被误判东墙、箭头画到全图最东侧
+     * （六期线上实测：★ 与生成入户门同在主卧北边，箭头却跑到客厅东墙外）。
+     * 改判：门带两侧各取一点，哪侧不在任何房间内即室外侧；判不准时回退旧规则。
+     * 箭头坐标一律相对门矩形外缘（尾 1230 / 尖 230），极值边时与旧坐标完全一致。 */
+    const inRoomPt = (px, py) => ROOMS.some(r => { const p = r.poly; let ins = false;
+      for (let i = 0, j = p.length - 1; i < p.length; j = i++){ const [xi, yi] = p[i], [xj, yj] = p[j];
+        if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) ins = !ins; } return ins; });
+    let side;
+    if (rx1 - rx0 >= ry1 - ry0){          // 横向门带：门在北/南墙上
+      const cxm = (rx0 + rx1) / 2, outN = !inRoomPt(cxm, ry0 - 60), outS = !inRoomPt(cxm, ry1 + 60);
+      side = outN !== outS ? (outN ? 'N' : 'S') : (ry1 <= 0 ? 'N' : 'S');
+    } else {                              // 纵向门带：门在西/东墙上
+      const cym = (ry0 + ry1) / 2, outW = !inRoomPt(rx0 - 60, cym), outE = !inRoomPt(rx1 + 60, cym);
+      side = outW !== outE ? (outW ? 'W' : 'E') : (rx0 < 0 ? 'W' : 'E');
+    }
+    if (side === 'W'){           // 西墙入户（生成户型恒为此式）
       const cy = (ry0 + ry1) / 2, sx = rx0 - 1230, ex = rx0 - 230;
       s += `<path d="M${sx} ${cy}H${ex}M${ex-250} ${cy-155}L${ex} ${cy}L${ex-250} ${cy+155}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="${sx+30}" y="${cy-155}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
-    } else if (ry0 >= P.H){ // 南墙入户
-      const cx = (rx0 + rx1) / 2, sy = P.H + 1470, ey = P.H + 470;
+    } else if (side === 'S'){ // 南墙入户
+      const cx = (rx0 + rx1) / 2, sy = ry1 + 1230, ey = ry1 + 230;
       s += `<path d="M${cx} ${sy}V${ey}M${cx-155} ${ey+250}L${cx} ${ey}L${cx+155} ${ey+250}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="${cx+30}" y="${sy+60}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
-    } else if (ry1 <= 0){   // 北墙入户
-      const cx = (rx0 + rx1) / 2, sy = -1470, ey = -470;
+    } else if (side === 'N'){   // 北墙入户
+      const cx = (rx0 + rx1) / 2, sy = ry0 - 1230, ey = ry0 - 230;
       s += `<path d="M${cx} ${sy}V${ey}M${cx-155} ${ey-250}L${cx} ${ey}L${cx+155} ${ey-250}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="${cx+30}" y="${sy-95}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
     } else {                // 东墙入户
-      const cy = (ry0 + ry1) / 2, sx = P.W + 1470, ex = P.W + 470;
+      const cy = (ry0 + ry1) / 2, sx = rx1 + 1230, ex = rx1 + 230;
       s += `<path d="M${sx} ${cy}H${ex}M${ex+250} ${cy-155}L${ex} ${cy}L${ex+250} ${cy+155}" fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="${sx-230}" y="${cy-155}" font-size="200" fill="#b5653a">${tr('入户','Entry')}</text>`;
     }
@@ -2355,7 +2372,19 @@ function exportPNG(){
 
 /* ======================= 杂项 ======================= */
 let toastT;
-function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 1800); }
+function toast(msg){
+  const t = $('#toast'); t.textContent = msg;
+  /* 七期：#toast 默认 bottom:110px / z-index:10，而编辑器底部面板 z-index:160 且
+   * 高度随行数变化（手机上常 >200px），门窗点空提示等 toast 的下半截会被面板盖住。
+   * 编辑器打开时按面板实测高度把 toast 抬到面板上方并提层级；面板尚未展开
+   * （enterEdit 内的恢复提示）时给 300px 缺省抬升；主界面下清除内联样式、走默认 CSS。 */
+  const ep = $('#editPanel'), edOpen = (typeof ED !== 'undefined' && ED.on) || (ep && !ep.hidden);
+  if (edOpen){
+    const h = ep && !ep.hidden ? ep.offsetHeight : 0;
+    t.style.bottom = (h ? h + 24 : 300) + 'px'; t.style.zIndex = '170';
+  } else { t.style.bottom = ''; t.style.zIndex = ''; }
+  t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 1800);
+}
 
 /* ======================= 2D / 3D 切换 ======================= */
 let viewMode = '2d', switching = false;
@@ -2558,6 +2587,10 @@ $('#genRestore').onclick = () => {
  * 经 blocksToPlan 换算成几何全局量同构的数据，写入 huxing-custom-v1 并重载，
  * 之后 2D/3D/拆墙/造价/漫游等全部原有功能都在自定义户型上工作。 */
 var ED = {on: false, mode: 'blocks', blocks: [], openings: {}, sel: null, drag: null, seq: 0, bad: false, palKey: '', ustack: [], base: ''};
+let edLastMode = 'blocks';   // 编辑器模式会话记忆（六期）：退出重进保持上次模式，首次进入默认 blocks
+/* 七期：点「生成户型」会 location.reload()，内存变量随之丢失、模式被打回 blocks。
+ * 同步存 sessionStorage（同标签页会话内跨重载有效；新开标签页仍默认 blocks，符合「会话记忆」语义）。 */
+try { if (sessionStorage.getItem('huxing-edmode') === 'openings') edLastMode = 'openings'; } catch(e) {}
 const ED_TYPES = Object.keys(ROOM_TYPES);
 const snap100 = v => Math.round(v / 100) * 100;
 const edBlock = id => ED.blocks.find(b => b.id === id);
@@ -2752,13 +2785,19 @@ function renderEdit(){
         <text x="${b.x + b.w / 2}" y="${b.y + b.h / 2 + 80}" font-size="200" text-anchor="middle" fill="#2b2824" ${halo} pointer-events="none">${esc(nm(b.name))}</text>`;
     }
     const {shared, ext} = edSegs(), ek = edEntryKey();
-    const colFor = m => m === 'win' ? '#4f7394' : m === 'door' ? '#b5653a' : m === 'slide' ? '#2f5d62' : '#b9b0a0';
-    // 命中线宽随缩放换算成屏幕像素（粗指针约 36px / 普通约 24px），不再写死——缩放拉远时手机上仍点得中
-    const segHitW = Math.max(360, Math.min(1200, (COARSE ? 36 : 24) / (view.s || .06)));
+    // 段颜色与面板图例统一为同一套色值（六期）：窗 #7fb3d5 / 门 #f4a259 / 推拉 #8fbc94 / 无 #d8d3c3
+    const colFor = m => m === 'win' ? '#7fb3d5' : m === 'door' ? '#f4a259' : m === 'slide' ? '#8fbc94' : '#d8d3c3';
+    // 命中线宽随缩放换算成屏幕像素（粗指针约 48px / 普通约 32px），不再写死——缩放拉远时手机上仍点得中
+    const segHitW = Math.max(360, Math.min(1200, (COARSE ? 48 : 32) / (view.s || .06)));
+    // 可见线宽同样随缩放换算成屏幕像素（约 8–10px，粗指针取上限附近），任何缩放下都看得清、桌面端不显粗
+    const segVisW = Math.max(12, Math.min(500, (COARSE ? 10 : 8) / (view.s || .06)));
     const line = (sg, m, key, kind) => {
       const [x1, y1, x2, y2] = sg.axis === 'h' ? [sg.a0, sg.fixed, sg.a1, sg.fixed] : [sg.fixed, sg.a0, sg.fixed, sg.a1];
+      // 可见线本身也带 data-seg + pointer-events="stroke" 作双保险（六期）：iOS WebKit 对 rgba(0,0,0,0)
+      // 透明 stroke 的命中可能失效。两条线同点重叠也安全：pointerdown 只派发给最上层的一个元素，
+      // svg 上的处理器经 closest('[data-seg]') 只调一次 cycleSeg，不会双重触发（已核查）。
       return `<line data-seg="${key}" data-kind="${kind}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="rgba(0,0,0,0)" stroke-width="${segHitW}" pointer-events="stroke"/>
-        <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${colFor(m)}" stroke-width="110" stroke-linecap="round" ${m === 'none' ? 'stroke-dasharray="180 140"' : ''} pointer-events="none"/>`;
+        <line data-seg="${key}" data-kind="${kind}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${colFor(m)}" stroke-width="${segVisW}" stroke-linecap="round" ${m === 'none' ? 'stroke-dasharray="180 140"' : ''} pointer-events="stroke"/>`;
     };
     for (const sg of ext){
       const key = exKey(sg), m = ED.openings[key] || 'win';
@@ -2821,6 +2860,23 @@ function cycleSeg(key, kind){
   edTouch();
   renderEdit();
 }
+/* 点到墙段的最近距离（mm，坐标均为编辑器 mm 系） */
+function edSegDist(sg, px, py){
+  const x1 = sg.axis === 'h' ? sg.a0 : sg.fixed, y1 = sg.axis === 'h' ? sg.fixed : sg.a0;
+  const x2 = sg.axis === 'h' ? sg.a1 : sg.fixed, y2 = sg.axis === 'h' ? sg.fixed : sg.a1;
+  const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy;
+  let t = L2 ? ((px - x1) * dx + (py - y1) * dy) / L2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+/* 门窗模式就近吸附（六期）：找 maxD(mm) 内离 p 最近的墙段（外墙/共墙都算），返回 {key, kind}，无则 null */
+function edNearestSeg(p, maxD){
+  const {shared, ext} = edSegs();
+  let best = null, bd = maxD;
+  for (const sg of ext){ const d = edSegDist(sg, p.x, p.y); if (d < bd){ bd = d; best = {key: exKey(sg), kind: 'ex'}; } }
+  for (const sg of shared){ const d = edSegDist(sg, p.x, p.y); if (d < bd){ bd = d; best = {key: inKey(sg), kind: 'in'}; } }
+  return best;
+}
 /* 移动时的边对齐吸附：块的左右/上下边吸到其他块的同轴边（130mm 内） */
 function edAlign(b, nx, ny){
   // x、y 分别取最近的吸附边
@@ -2843,6 +2899,7 @@ function edAlignEdge(b, axis, v){
 }
 /* 编辑器双指捏合（四期）：记录活动触点，第二指落下时放弃单指拖动并转捏合，操作共享视图变换 */
 const edPts = new Map();
+let edTapHintAt = 0;   // 门窗模式「轻点落空」提示的节流时间戳（六期）
 function edPinchFrame(){
   const [a, b] = [...edPts.values()];
   const r = svg.getBoundingClientRect();
@@ -2873,7 +2930,10 @@ svg.addEventListener('pointerdown', e => {
   if (ED.mode === 'openings'){
     const segEl = t.closest && t.closest('[data-seg]');
     if (segEl){ cycleSeg(segEl.dataset.seg, segEl.dataset.kind); return; }
-    ED.drag = {kind: 'pan', sx: e.clientX, sy: e.clientY, x0: view.x0, y0: view.y0};
+    // 就近吸附（六期）：没直接命中段时，指针约 40 屏幕 px 内的最近段按点中处理（半径经 view.s 换算成 mm）
+    const near = edNearestSeg(p, 40 / (view.s || .06));
+    if (near){ cycleSeg(near.key, near.kind); return; }
+    ED.drag = {kind: 'pan', sx: e.clientX, sy: e.clientY, x0: view.x0, y0: view.y0, tapHint: true};
   } else {
     const hEl = t.closest && t.closest('[data-handle]');
     const gEl = t.closest && t.closest('[data-block]');
@@ -2940,6 +3000,13 @@ function edEndDrag(e){
       return;
     }
     if (ED.bad) toast(tr('与其他房间重叠了，已回退到上一个位置', 'Overlaps another room — kept the last valid position'));
+    // 门窗模式轻点落空（六期）：pointerdown 没命中段、也没吸附到候选，且 down→up 位移很小（轻点而非拖动平移）
+    // → 节流提示该点哪里；位移大的仍是 pan，不打扰
+    if (!cancel && ED.drag.kind === 'pan' && ED.drag.tapHint && e && e.clientX !== undefined
+        && Math.hypot(e.clientX - ED.drag.sx, e.clientY - ED.drag.sy) < 6){
+      const now = Date.now();
+      if (now - edTapHintAt > 5000){ edTapHintAt = now; toast(tr('点彩色的墙段来切换门窗类型', 'Tap a colored wall segment to change its door/window type')); }
+    }
     // 拖动结束且确有变化：把拖前快照入撤销栈，并把新状态存入草稿
     if ((ED.drag.kind === 'move' || ED.drag.kind === 'resize') && ED.beforeSnap){
       if (JSON.stringify({blocks: ED.blocks, openings: ED.openings}) !== ED.beforeSnap){
@@ -2964,7 +3031,7 @@ document.addEventListener('keydown', e => {
 function enterEdit(){
   closeGen(); select(null);
   if (is3D()) setView('2d');
-  ED.blocks = []; ED.openings = {}; ED.sel = null; ED.mode = 'blocks'; ED.bad = false; ED.drag = null; ED.palKey = '';
+  ED.blocks = []; ED.openings = {}; ED.sel = null; ED.mode = edLastMode; ED.bad = false; ED.drag = null; ED.palKey = '';
   ED.ustack = []; ED.beforeSnap = null; edPts.clear();
   let loadedMsg = null;
   if (CUSTOM_PLAN && Array.isArray(CUSTOM_PLAN.blocks) && CUSTOM_PLAN.blocks.length){
@@ -2996,7 +3063,7 @@ function enterEdit(){
   edFillTypes();
   $('#editPanel').hidden = false;
   $('#edRestore').hidden = !(GEN_PLAN || CUSTOM_PLAN);
-  document.querySelectorAll('#edModes .btn').forEach(x => x.classList.toggle('on', x.dataset.edmode === 'blocks'));
+  document.querySelectorAll('#edModes .btn').forEach(x => x.classList.toggle('on', x.dataset.edmode === ED.mode));
   fitEditView();
   renderEdit();
 }
@@ -3020,7 +3087,8 @@ $('#edClear').onclick = () => {
 };
 $('#edModes').addEventListener('click', e => {
   const b = e.target.closest('[data-edmode]'); if (!b) return;
-  ED.mode = b.dataset.edmode;
+  ED.mode = b.dataset.edmode; edLastMode = ED.mode;
+  try { sessionStorage.setItem('huxing-edmode', edLastMode); } catch(e) {}   // 七期：跨整页重载保持（见 edLastMode 声明处）
   document.querySelectorAll('#edModes .btn').forEach(x => x.classList.toggle('on', x === b));
   renderEdit();
 });
@@ -3044,13 +3112,26 @@ $('#edD').onchange = e => edSetBlockSize('h', e.target);
 $('#edUndo').onclick = edUndo;
 $('#edDup').onclick = () => {
   const b = edBlock(ED.sel); if (!b) return;
-  for (const [dx, dy] of [[300, 300], [600, 0], [0, 600], [-300, 300], [300, -300], [1200, 0], [0, 1200], [-1200, 0], [0, -1200]]){
-    if (!edOverlap(null, b.x + dx, b.y + dy, b.w, b.h)){
-      const n = {...b, id: 'b' + (++ED.seq) + Date.now().toString(36), x: b.x + dx, y: b.y + dy};
-      edPushUndo();
-      ED.blocks.push(n); selectBlock(n.id); edTouch(); renderEdit(); return;
-    }
-  }
+  const place = (x, y) => {
+    if (edOverlap(null, x, y, b.w, b.h)) return false;
+    const n = {...b, id: 'b' + (++ED.seq) + Date.now().toString(36), x, y};
+    edPushUndo();
+    ED.blocks.push(n); selectBlock(n.id); edTouch(); renderEdit(); return true;
+  };
+  /* 落点搜索（七期）：旧版 9 个固定偏移最大 1200mm，而普通块宽/深 3000mm+，
+   * 每个候选都与原块自身重叠，复制几乎永远失败。改按块尺寸缩放：
+   * 先试紧贴四边/四角（间隔 100mm，与拼接网格一致），再全画布网格扫描兜底。 */
+  const gx = b.w + 100, gy = b.h + 100;
+  for (const [dx, dy] of [[gx, 0], [0, gy], [-gx, 0], [0, -gy], [gx, gy], [-gx, gy], [gx, -gy], [-gx, -gy]])
+    if (place(b.x + dx, b.y + dy)) return;
+  // 全画布扫描：现有块包围盒外扩一块，按到原块的距离由近及远取第一个空位
+  const X0 = Math.min(...ED.blocks.map(o => o.x)) - gx, Y0 = Math.min(...ED.blocks.map(o => o.y)) - gy;
+  const X1 = Math.max(...ED.blocks.map(o => o.x + o.w)) + gx, Y1 = Math.max(...ED.blocks.map(o => o.y + o.h)) + gy;
+  const cands = [];
+  for (let y = Y0; y <= Y1 - b.h; y += 100) for (let x = X0; x <= X1 - b.w; x += 100)
+    cands.push([x, y, (x - b.x) ** 2 + (y - b.y) ** 2]);
+  cands.sort((p, q) => p[2] - q[2]);
+  for (const [x, y] of cands) if (place(x, y)) return;
   toast(tr('附近没有空位放复制块', 'No free space nearby for the copy'));
 };
 $('#edDel').onclick = () => {
