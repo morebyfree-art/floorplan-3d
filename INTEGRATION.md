@@ -144,3 +144,28 @@
 - 导出/导入方案 JSON 仍只含 state（家具/材料/拆墙），不含几何：导入的方案必须与当前户型（样板或同一套生成户型）配套，跨户型导入会错位——与原版「只有一个户型」的前提一致。
 - 生成户型与方案 state 分别存 `huxing-genplan-v1` / `huxing-design-v1` 两个键；清浏览器数据会回到样板户型。
 - index.html 体积：185,528 → 209,655 字节（+24KB，主要是 planGen 与面板代码）。
+
+## Phase 3：编辑器可用性修复（2026-12-07）
+
+Lin 实测二期后反馈两个问题，本轮修复：
+
+### 问题 1：找不到"房子整体外围"怎么定义
+- 原因：编辑器只逐块画方块，没有任何东西把"所有方块拼起来的外边 = 房子轮廓"这件事画出来，用户无从下手。
+- 改法（`renderEdit()`）：两个模式下都复用 `edSegs()` 的外墙段（ext），拼成一条 `<path data-outline="1">`——深色（#2b2824）粗线（stroke-width 130、linejoin/linecap round、fill none），画在编辑网格之上、方块与墙段线之下；拖动/缩放方块时随 renderEdit 实时重画。轮廓上方另画整体尺寸文字 `<text data-outline-dims>`（并集包围盒 宽×进深，米，1 位小数）。0 个方块时不画轮廓。
+- 配套说明：blocks 模式面板说明补一句"所有方块的外边连起来就是房子的外围轮廓，拖动方块轮廓会跟着变"；面板新增小结行 `#edSummary`（`data-ed-summary`）：整体宽 × 进深 + 占地面积（各块面积直接求和，块间不许重叠故即并集面积），随 `renderEdPanel()` 更新，门窗模式/无方块时隐藏。
+
+### 问题 2：拖走方块后，底部还留着不能动的旧格局
+- 原因：`enterEdit()` 从不隐藏底层户型图层，旧户型的墙/家具/标注完整垫在方块下面，看起来像"还有一层删不掉的格局"。
+- 改法：CSS 新增 `#plan.editing #gRooms,#gFurn,#gWalls,#gOpen,#gLabels,#gDims,#gMeasure,#gSel{display:none}`；`enterEdit()` 给 `#plan`（svg）加 `editing` 类，`exitEdit()` 去掉。已核查所有结束编辑的路径：只有 `exitEdit()`（含 Esc）是原地退出；「生成户型」与「恢复样板」都走整页重载，类名随页面丢弃、无绕过路径。退出后旧图恢复显示。
+
+### 从零开始
+- 编辑面板头部新增「清空重来」按钮（`#edClear`，danger 样式，位置在「恢复样板」之前）：走 `armConfirm` 两步确认，清空 `ED.blocks/ED.openings/ED.sel`；画布已空时点它只 toast 提示。
+- 0 个方块时 `renderEdit()` 在画布中央画两行提示文字（`data-empty-hint`）："画布是空的 / 点下方房间类型加上第一间房 · 方块拼出的外边就是房子轮廓"。
+
+### 未动的部分
+- 生成流程、门窗模式逻辑、恢复样板、生成户型转积木、localStorage 键（huxing-custom-v1 / huxing-genplan-v1 / huxing-active / huxing-design-v1）全部不变；无原生 confirm 新增（清空走 armConfirm）。
+
+### 测试
+- `boot_custom.mjs` 新增「场景七」10 条断言：enterEdit 后 #plan 带 editing 类、exitEdit 后去掉；有方块时含 data-outline / data-outline-dims / data-ed-summary；清空两步点击（第一下待确认方块还在、第二下方块为 0）后出现 data-empty-hint 且无 data-outline。
+- 原有四套测试全过：test_custom.mjs、boot_custom.mjs、test_gen.mjs、boot_test.mjs；两个内联脚本过 node --check；全文无外部引用（jsdelivr/cdn 计数 0，Three.js 仍走本地 vendor）。
+- index.html 体积：255,520 → 258,742 字节（+3.2KB）。

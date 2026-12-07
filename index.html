@@ -402,11 +402,13 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
       <button class="btn" data-edmode="openings">门窗</button>
     </div>
     <span class="spacer"></span>
+    <button class="btn danger" id="edClear">清空重来</button>
     <button class="btn danger" id="edRestore" hidden>恢复样板</button>
     <button class="btn" id="edExit">退出编辑</button>
     <button class="btn primary" id="edApply">✓ 生成户型</button>
   </div>
   <div class="ed-row" id="edPalette"></div>
+  <div class="ed-row" id="edSummary" hidden></div>
   <div class="ed-row" id="edProps" hidden>
     <label>类型 <select id="edType"></select></label>
     <label>名称 <input id="edName" type="text"></label>
@@ -428,6 +430,8 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
   #editPanel select,#editPanel input[type=text]{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:13px}
   #editPanel input[type=text]{width:110px}
   #edSize{font-size:12px}
+  /* 编辑模式：隐藏底层户型（墙/家具/标注等），只留干净画布 + 编辑层 */
+  #plan.editing #gRooms,#plan.editing #gFurn,#plan.editing #gWalls,#plan.editing #gOpen,#plan.editing #gLabels,#plan.editing #gDims,#plan.editing #gMeasure,#plan.editing #gSel{display:none}
 </style>
 
 <script>
@@ -2415,12 +2419,20 @@ function renderEdPanel(){
     ED.palKey = key;
     if (ED.mode === 'blocks'){
       pal.innerHTML = ED_TYPES.map(t => `<button class="btn ed-type" data-add="${t}"><i style="background:${ROOM_TYPES[t].color}"></i>${esc(nm(ROOM_TYPES[t].name))}</button>`).join('')
-        + `<span class="muted ed-note">${tr('点类型加一块 · 拖动移动 · 拖边角改尺寸 · 自动吸附对齐 · 重叠会被阻止', 'Tap a type to add a block · drag to move · drag edges/corners to resize · snaps to grid & neighbours · overlaps are blocked')}</span>`;
+        + `<span class="muted ed-note">${tr('点类型加一块 · 拖动移动 · 拖边角改尺寸 · 自动吸附对齐 · 重叠会被阻止。所有方块的外边连起来就是房子的外围轮廓，拖动方块轮廓会跟着变。', 'Tap a type to add a block · drag to move · drag edges/corners to resize · snaps to grid & neighbours · overlaps are blocked. The outer edges of all the blocks together form the outline of the house — it updates as you drag.')}</span>`;
       pal.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => addBlock(btn.dataset.add));
     } else {
       pal.innerHTML = `<span class="muted ed-note">${tr('点外墙段循环切换：窗 → 门 → 无；点内墙段：门 → 推拉门 → 无。把某段外墙设为「门」，它就是入户门（默认自动放在最长的南/西外墙段）。★ 标记当前入户门。', 'Tap an exterior segment to cycle window → door → none; an interior segment cycles door → sliding → none. Setting an exterior segment to "door" makes it the entry (by default the entry is auto-placed on the longest south/west exterior segment). ★ marks the entry.')}</span>`;
     }
   }
+  const sumEl = $('#edSummary');
+  if (ED.mode === 'blocks' && ED.blocks.length){
+    const sw = (Math.max(...ED.blocks.map(b => b.x + b.w)) - Math.min(...ED.blocks.map(b => b.x))) / 1000;
+    const sd = (Math.max(...ED.blocks.map(b => b.y + b.h)) - Math.min(...ED.blocks.map(b => b.y))) / 1000;
+    const sa = ED.blocks.reduce((a, b) => a + b.w * b.h, 0) / 1e6;
+    sumEl.innerHTML = `<span class="muted" data-ed-summary="1">${tr(`整体宽 ${sw.toFixed(1)} m × 进深 ${sd.toFixed(1)} m · 占地面积约 ${sa.toFixed(1)} m²`, `Overall ${sw.toFixed(1)} m wide × ${sd.toFixed(1)} m deep · footprint ≈ ${sa.toFixed(1)} m²`)}</span>`;
+    sumEl.hidden = false;
+  } else { sumEl.hidden = true; sumEl.innerHTML = ''; }
   renderEdProps();
 }
 function renderEdit(){
@@ -2431,6 +2443,20 @@ function renderEdit(){
   const bx1 = B.length ? Math.max(...B.map(b => b.x + b.w)) : 11000, by1 = B.length ? Math.max(...B.map(b => b.y + b.h)) : 9000;
   let s = `<rect x="${bx0 - 12000}" y="${by0 - 12000}" width="${bx1 - bx0 + 24000}" height="${by1 - by0 + 24000}" fill="url(#edgrid)"/>`;
   const halo = 'stroke="#fbf9f4" stroke-width="45" paint-order="stroke" stroke-linejoin="round"';
+  if (B.length){
+    /* 房子整体外围轮廓：所有方块并集的外墙段拼成一条粗线，拖动方块实时跟随 */
+    const {ext: oExt} = edSegs();
+    let od = '';
+    for (const sg of oExt){
+      const [ox1, oy1, ox2, oy2] = sg.axis === 'h' ? [sg.a0, sg.fixed, sg.a1, sg.fixed] : [sg.fixed, sg.a0, sg.fixed, sg.a1];
+      od += `M${ox1} ${oy1}L${ox2} ${oy2}`;
+    }
+    if (od) s += `<path data-outline="1" d="${od}" fill="none" stroke="#2b2824" stroke-width="130" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>`;
+    s += `<text data-outline-dims="1" x="${(bx0 + bx1) / 2}" y="${by0 - 280}" font-size="240" font-weight="600" text-anchor="middle" fill="#2b2824" ${halo} pointer-events="none">${((bx1 - bx0) / 1000).toFixed(1)} × ${((by1 - by0) / 1000).toFixed(1)} m</text>`;
+  } else {
+    s += `<text data-empty-hint="1" x="${(bx0 + bx1) / 2}" y="${(by0 + by1) / 2 - 140}" font-size="320" font-weight="600" text-anchor="middle" fill="#7d7366" pointer-events="none">${tr('画布是空的', 'The canvas is empty')}</text>`
+      + `<text data-empty-hint="1" x="${(bx0 + bx1) / 2}" y="${(by0 + by1) / 2 + 260}" font-size="230" text-anchor="middle" fill="#7d7366" pointer-events="none">${tr('点下方房间类型加上第一间房 · 方块拼出的外边就是房子轮廓', 'Tap a room type below to add the first room — the outer edges of the blocks form the house outline')}</text>`;
+  }
   if (ED.mode === 'blocks'){
     for (const b of B){
       const t = ROOM_TYPES[b.type], sel = ED.sel === b.id, bad = sel && ED.bad;
@@ -2616,6 +2642,7 @@ function enterEdit(){
     ];
   }
   ED.on = true;
+  svg.classList.add('editing');
   edFillTypes();
   $('#editPanel').hidden = false;
   $('#edRestore').hidden = !(GEN_PLAN || CUSTOM_PLAN);
@@ -2625,11 +2652,20 @@ function enterEdit(){
 }
 function exitEdit(){
   ED.on = false; ED.drag = null;
+  svg.classList.remove('editing');
   $('#editPanel').hidden = true;
   $('#gEdit').innerHTML = '';
 }
 $('#editOpen').onclick = enterEdit;
 $('#edExit').onclick = exitEdit;
+$('#edClear').onclick = () => {
+  if (!ED.blocks.length) return toast(tr('画布已经是空的', 'The canvas is already empty'));
+  armConfirm($('#edClear'), tr('确定清空全部？', 'Clear everything?'), () => {
+    ED.blocks = []; ED.openings = {}; ED.sel = null; ED.bad = false;
+    renderEdit();
+    toast(tr('已清空，从零开始拼吧', 'Cleared — start fresh'));
+  });
+};
 $('#edModes').addEventListener('click', e => {
   const b = e.target.closest('[data-edmode]'); if (!b) return;
   ED.mode = b.dataset.edmode;

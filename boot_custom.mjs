@@ -107,5 +107,26 @@ const expect = (cond, msg) => { console.log((cond ? '✓ ' : '✗ ') + msg); if 
   d.querySelector('#edExit').click();
 }
 
+// 场景七：三期修复——编辑时干净画布（editing 类）、实时外轮廓、清空重来
+{
+  const {w, errors} = boot({'huxing-custom-v1': customPlan, 'huxing-active': 'custom'});
+  const d = w.document;
+  d.querySelector('#editOpen').click();
+  expect(d.querySelector('#plan').classList.contains('editing'), '进入编辑后 #plan 带 editing 类（旧户型图层由 CSS 隐藏）');
+  expect(!!d.querySelector('#gEdit [data-outline]'), '有方块时编辑层画出了整体外轮廓');
+  expect(!!d.querySelector('#gEdit [data-outline-dims]'), '外轮廓上方有整体尺寸文字');
+  expect(!!d.querySelector('[data-ed-summary]'), '面板有整体小结（宽×进深 + 占地面积）');
+  // 清空重来：armConfirm 两步确认
+  d.querySelector('#edClear').click();
+  expect(d.querySelectorAll('#gEdit [data-block]').length === L_BLOCKS.length, '清空第一下只是待确认，方块还在');
+  d.querySelector('#edClear').click();
+  expect(d.querySelectorAll('#gEdit [data-block]').length === 0, '清空第二下确认后方块为 0');
+  expect(!!d.querySelector('#gEdit [data-empty-hint]'), '清空后画布出现空画布提示');
+  expect(!d.querySelector('#gEdit [data-outline]'), '无方块时不再画外轮廓');
+  d.querySelector('#edExit').click();
+  expect(!d.querySelector('#plan').classList.contains('editing'), '退出编辑后 editing 类去掉（旧户型恢复显示）');
+  expect(errors.length === 0, '三期修复场景全程无异常' + (errors.length ? '：' + errors.join(' | ') : ''));
+}
+
 console.log(fail ? `\n${fail} 项未通过` : '\n冒烟测试全部通过');
 process.exit(fail ? 1 : 0);
