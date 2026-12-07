@@ -681,7 +681,7 @@ function sanitizeDesign(s){
   if (Array.isArray(s.demolished))
     out.demolished = s.demolished.filter(id => { const m = /^w(\d+)$/.exec(id); return m && +m[1] < WALLS.length; });
   if (Array.isArray(s.measures))
-    out.measures = s.measures.filter(m => m && typeof m === 'object' && m.a && m.b && [m.a.x, m.a.y, m.b.x, m.b.y].every(isNum))
+    out.measures = s.measures.filter(m => m && typeof m === 'object' && m.a && m.b && [m.a.x, m.a.y, m.b.x, m.b.y].every(v => isNum(v) && Math.abs(v) <= 1e8))
       .map(m => ({a: {x: m.a.x, y: m.a.y}, b: {x: m.b.x, y: m.b.y}}));
   return out;
 }
@@ -709,8 +709,10 @@ function validateDesign(s){
   if (!Array.isArray(s.demolished)) return tr('拆墙记录损坏', 'Corrupt demolished list');
   for (const id of s.demolished){ const m = /^w(\d+)$/.exec(id); if (!m || +m[1] >= WALLS.length) return tr('拆墙记录指向不存在的墙', 'Demolished entry points at a missing wall'); }
   if (!Array.isArray(s.measures)) return tr('测量记录损坏', 'Corrupt measurements');
-  for (const m of s.measures)
+  for (const m of s.measures){
     if (!m || typeof m !== 'object' || !m.a || !m.b || ![m.a.x, m.a.y, m.b.x, m.b.y].every(isNum)) return tr('测量记录损坏', 'Corrupt measurements');
+    if ([m.a.x, m.a.y, m.b.x, m.b.y].some(v => Math.abs(v) > 1e8)) return tr('测量坐标超出范围', 'Measurement coordinates out of range');
+  }
   return null;
 }
 function load(){
@@ -2115,6 +2117,10 @@ function endDrag(cancel){
     if (!cancel && !d.moved && ui.tool === 'select') select(d.room ? {kind:'room', id:d.room} : null);
     return;
   }
+  if (cancel){   // 手势被系统打断：回滚到拖前快照，不入撤销栈；拖动期间未落盘，盘上仍是拖前状态，无需 save
+    if (d.moved && d.before){ state = JSON.parse(d.before); renderAll(); }
+    return;
+  }
   if (d.moved){ commit(d.before); renderAll(); }
 }
 
@@ -2126,7 +2132,7 @@ svg.addEventListener('pointerdown', e => {
     touches.set(e.pointerId, {x:e.clientX, y:e.clientY});
     svg.setPointerCapture(e.pointerId);
     if (touches.size >= 2){                    // 第二根手指落下：取消单指操作，进入双指缩放 / 平移
-      endDrag(drag?.kind === 'measure' || drag?.kind === 'pan');
+      endDrag(true);   // 第二指落下：一律按取消收尾单指操作（家具回滚、测量丢弃起点、平移不点选），不产生撤销记录
       const {d, c} = pinchInfo();
       pinch = {d, c, s:view.s, px:view.x0 + c[0]/view.s, py:view.y0 + c[1]/view.s};
       return;
@@ -2361,13 +2367,22 @@ const TIPS = () => COARSE
      '3d':tr('3D 场景与平面方案实时同步 · 右侧面板修改会立即生效 · T 返回 2D', '3D stays in sync with the plan · panel edits apply instantly · T for 2D')};
 async function setView(m){
   if (m === viewMode || switching) return;
-  if (!window.View3D) return toast(tr('3D 引擎仍在加载或加载失败（需要联网加载 three.js）', '3D engine is still loading or failed to load (three.js needs a network connection)'));
+  if (!window.View3D) return toast(tr('3D 模块加载失败，请刷新页面重试', 'The 3D module failed to load — please refresh the page'));
+  const prev = viewMode;
   switching = true; document.body.classList.add('busy');
   viewMode = m;
-  if (m === '3d'){ if (ui.tool !== 'select') setTool('select'); ui.mA = null; document.body.classList.add('m3d'); await window.View3D.enter(); }
-  else { document.body.classList.remove('m3d'); await window.View3D.exit(); applyView(); }
-  $('#tip').textContent = TIPS()[m];
-  switching = false; document.body.classList.remove('busy');
+  try {
+    if (m === '3d'){ if (ui.tool !== 'select') setTool('select'); ui.mA = null; document.body.classList.add('m3d'); await window.View3D.enter(); }
+    else { document.body.classList.remove('m3d'); await window.View3D.exit(); applyView(); }
+    $('#tip').textContent = TIPS()[m];
+  } catch(err) {   // 进入/退出 3D 抛错：回滚模式与样式，绝不把 switching/busy 留在锁定状态
+    viewMode = prev;
+    document.body.classList.toggle('m3d', prev === '3d');
+    if (prev === '2d') applyView();
+    toast(tr('3D 模块加载失败，请刷新页面重试', 'The 3D module failed to load — please refresh the page'));
+  } finally {
+    switching = false; document.body.classList.remove('busy');
+  }
 }
 document.querySelectorAll('.menu-pop .btn').forEach(b => b.addEventListener('click', () => b.closest('details').open = false));
 document.querySelectorAll('#viewSeg .btn').forEach(b => b.onclick = () => setView(b.dataset.view));
@@ -2914,7 +2929,16 @@ function edEndDrag(e){
   if (e && e.pointerId !== undefined) edPts.delete(e.pointerId);
   if (!ED.on) return;
   if (ED.drag && ED.drag.kind === 'pinch'){ if (edPts.size < 2) ED.drag = null; return; }
+  const cancel = e && e.type === 'pointercancel';
   if (ED.drag){
+    if (cancel && (ED.drag.kind === 'move' || ED.drag.kind === 'resize')){
+      // 手势被系统打断：块恢复拖前矩形，不入撤销栈；恢复后 edTouch 同步草稿（与拖前状态一致）
+      const b = edBlock(ED.drag.id);
+      if (b && ED.drag.orig){ b.x = ED.drag.orig.x; b.y = ED.drag.orig.y; b.w = ED.drag.orig.w; b.h = ED.drag.orig.h; }
+      ED.beforeSnap = null; ED.bad = false; ED.drag = null;
+      edTouch(); renderEdit();
+      return;
+    }
     if (ED.bad) toast(tr('与其他房间重叠了，已回退到上一个位置', 'Overlaps another room — kept the last valid position'));
     // 拖动结束且确有变化：把拖前快照入撤销栈，并把新状态存入草稿
     if ((ED.drag.kind === 'move' || ED.drag.kind === 'resize') && ED.beforeSnap){
@@ -3085,13 +3109,19 @@ const doors = [], keys = {};
 
 /* ======================= 初始化 ======================= */
 function init(){
-  if (inited) return; inited = true;
+  if (inited) return;
   renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
+  inited = true;   // 构造成功后才置位：WebGL 不可用抛错时不锁死，后续切换可重试 init
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(SW(), SH());
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
   host.prepend(renderer.domElement);
+  renderer.domElement.addEventListener('webglcontextlost', e => {
+    e.preventDefault();   // 上下文被系统回收：提示并安全切回 2D，不做原地恢复
+    toast(tr('3D 画面已中断（显卡上下文丢失），已切回 2D', 'The 3D view was interrupted (graphics context lost) — switched back to 2D'));
+    if (viewMode === '3d' && !switching) setView('2d');
+  });
   labelRenderer = new CSS2DRenderer();
   labelRenderer.setSize(SW(), SH());
   Object.assign(labelRenderer.domElement.style, {position:'absolute', inset:'0', pointerEvents:'none'});
@@ -3153,6 +3183,10 @@ function init(){
   const endF = e => {
     if (!fdrag || e.pointerId !== fdrag.pid) return;
     const d = fdrag; fdrag = null; orbit.enabled = true; cv.style.cursor = '';
+    if (e.type === 'pointercancel'){   // 手势被系统打断：回滚拖前快照，不提交（与 2D 主模式同构）
+      if (d.moved){ state = JSON.parse(d.before); renderAll(); }
+      return;
+    }
     if (d.moved){ commit(d.before); renderAll(); }
   };
   cv.addEventListener('pointerup', endF); cv.addEventListener('pointercancel', endF);
@@ -3823,7 +3857,7 @@ function buildFurniture(f){
 }
 
 /* ======================= 建筑 ======================= */
-function clearGroup(g){ g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); g.clear(); }
+function clearGroup(g, mats){ g.traverse(o => { if (o.geometry) o.geometry.dispose(); if (mats && o.material) o.material.dispose(); }); g.clear(); }
 function wallBox([x0, y0, x1, y1], yb, yt, m){
   if (yt - yb <= .001) return;
   const o = new THREE.Mesh(new THREE.BoxGeometry(M(x1-x0), yt-yb, M(y1-y0)), m || [wallMat, wallMat, capMat, wallMat, wallMat, wallMat]);
@@ -3839,7 +3873,7 @@ const edgeMat = new THREE.LineBasicMaterial({color:0x6f675b}), skirtMat = new TH
 function shapeOf(poly, flip){ const s = new THREE.Shape(); poly.forEach(([x, y], i) => s[i ? 'lineTo' : 'moveTo'](wx(x), flip ? wz(y) : -wz(y))); return s; }
 
 function buildArch(){
-  clearGroup(archFloor); clearGroup(archUp); lampG.clear(); doors.length = 0; colliders = [];
+  clearGroup(archFloor); clearGroup(archUp); clearGroup(lampG, true); doors.length = 0; colliders = [];   // lampG 的灯罩几何/材质每次重建新建，须一并 dispose，勿只 clear
   const top = opt.cut;
   ROOMS.forEach(r => {
     const m = floorMat(state.rooms[r.id].mat), bay = r.counted === false;

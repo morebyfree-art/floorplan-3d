@@ -205,3 +205,19 @@ Lin 实测二期后反馈两个问题，本轮修复：
 
 ### 四期补记（2026-12-07 晚，线上实测后修复）
 线上回归发现：编辑器撤销栈在退出编辑时被清空，草稿恢复后「撤销」不可用（加块明明入了栈）。已修：草稿（huxing-edit-draft）载荷增加 ustack 字段（edTouch 写入、edDraftLoad 逐条校验后恢复、enterEdit 恢复草稿时一并恢复栈；基线比较只比 blocks/openings）。test_phase4 新增 4 条跨会话撤销断言（共 56 条全过）。另：线上观察到的「整体尺寸 15.0×14.8 vs 13.0×12.8」经核对是加块前后两个状态的读数（+2.0m 为新块自动落位扩展包围盒、+9.9㎡ 为该块面积），非缺陷。
+
+## Phase 5：第二轮审计整改（2026-12-07）
+
+按第二轮审计（AUDIT2-20261207.md，缺陷 D1–D8）逐项修复，全部 S 级小改，未动其他逻辑：
+
+- **pointercancel 分流（D1/D3/D4）**：三处拖动结束统一区分正常结束与系统打断——主模式 `endDrag(cancel)`：家具类 kind 在 cancel 时以 `d.before` 快照回滚 state、不 commit、不 save（拖动期间未落盘，盘上仍是拖前状态）；measure/pan 原语义不变。捏合开始处（第二指落下）对单指操作一律改传 `endDrag(true)`，与 measure/pan 原行为等价、家具不再误提交。编辑器 `edEndDrag` 读 `e.type`：pointercancel 时以 `ED.drag.orig` 恢复块矩形、不入 `ED.ustack`，恢复后 edTouch 同步草稿（move/resize 同一路径）。3D 画布 `endF` 同构处理（pointercancel 回滚、pointerup 才 commit）——WebGL 路径 jsdom 测不了，属代码级验证。
+- **setView 健壮性（D2）**：`setView` 改 try/catch/finally——enter/exit 抛错时 viewMode 回滚到切换前、m3d 类按回滚后模式恢复、toast 失败提示；switching 与 body.busy 在 finally 必复位，不再永久锁死。3D `init()` 的 `inited = true` 挪到 WebGLRenderer 构造成功之后，构造失败可重试。
+- **文案（D8）**：3D 失败提示改为「3D 模块加载失败，请刷新页面重试」（three.js 已本地 vendor，与联网无关），tr() 双语。
+- **上下文丢失（D5）**：renderer.domElement 加 `webglcontextlost` 监听——preventDefault + toast + 在 3D 且非切换中时 `setView('2d')` 安全回退；不做 contextrestored 原地恢复。
+- **灯具组泄漏（D6）**：`clearGroup(g, mats)` 增加可选材质 dispose；buildArch 中 lampG 改走 `clearGroup(lampG, true)`（灯罩几何与非缓存材质每次重建都新建，必须一并释放；其余组用缓存/共享材质，不传 mats 以免误伤）。
+- **measures 上限（D7）**：validateDesign 对测量坐标补 |值| ≤ 1e8（与家具坐标同量级），超限整份拒绝；sanitizeDesign 的 measures 过滤同步加同上限，老存档恢复时超限测量被剔除而非带毒保留。
+
+### 测试
+- 新增 `test_round2.mjs`（40 条断言全过）：合成 pointercancel 复现并验证主模式回滚（坐标逐字一致 + 撤销栈不变）、pointerup 对照、捏合转场不提交；编辑器拖块与缩放手柄 cancel 回滚（块矩形恢复 + ustack 不变 + 草稿不含新位置）、pointerup 对照；以 reject 型 View3D 桩验证 setView 失败后 switching 复位、viewMode 回滚、再次切换可成功（enter/exit 双向）；新文案断言（不含「联网」）；measures ±1e308/刚超 1e8 被拒、上限内通过、sanitize 剔除超限保留合法。修复 3/6/7 在测试文件头与末尾静态检查中如实标注「代码级验证，未运行验证」。
+- 原五套全过：test_gen / boot_test / test_custom / boot_custom / test_phase4（56 条）；两个内联脚本过 node --check；外部引用计数 0。
+- index.html 体积：279,910 → 282,159 字节。
